@@ -12,6 +12,8 @@ function handleLink(href: string) {
   if (/^https?:\/\//i.test(href)) void openExternal(href);
 }
 
+/** The mail as a page of its own. Long words break with `break-word`, not `anywhere`: that one
+ * lets a table squeeze a column to a single character, a price then stands one digit per line. */
 function srcdoc(html: string, allowRemote: boolean) {
   const img = allowRemote ? "data: https: http:" : "data:";
   const csp = `default-src 'none'; img-src ${img}; style-src 'unsafe-inline'; font-src data:${allowRemote ? " https:" : ""}`;
@@ -19,7 +21,7 @@ function srcdoc(html: string, allowRemote: boolean) {
 <meta http-equiv="Content-Security-Policy" content="${csp}">
 <style>
 html{background:#fff;overflow-y:hidden}
-body{margin:0;padding:16px 20px;font:14px/1.5 -apple-system,"Segoe UI",system-ui,sans-serif;color:#1c1917;overflow-wrap:anywhere}
+body{margin:0;padding:16px 20px;font:14px/1.5 -apple-system,"Segoe UI",system-ui,sans-serif;color:#1c1917;overflow-wrap:break-word}
 img{max-width:100%;height:auto}
 table{max-width:100%}
 a{color:#b45309}
