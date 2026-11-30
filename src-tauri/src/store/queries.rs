@@ -655,23 +655,50 @@ pub fn set_answered(c: &Connection, id: i64) -> Result<()> {
     Ok(())
 }
 
-/// Messages after `after_id` with their preview and, when loaded, the start of their text.
-pub fn preview_sources(
-    c: &Connection,
-    after_id: i64,
-    limit: u32,
-) -> Result<Vec<(i64, String, Option<String>)>> {
+/// Messages after `after_id` that were not opened, with their preview.
+pub fn preview_sources(c: &Connection, after_id: i64, limit: u32) -> Result<Vec<(i64, String)>> {
     let mut stmt = c.prepare(
-        "SELECT m.id, m.preview, substr(b.text, 1, 4000) FROM messages m \
-         LEFT JOIN bodies b ON b.message_id = m.id \
-         WHERE m.id > ?1 ORDER BY m.id LIMIT ?2",
+        "SELECT m.id, m.preview FROM messages m \
+         WHERE m.id > ?1 AND NOT EXISTS (SELECT 1 FROM bodies b WHERE b.message_id = m.id) \
+         ORDER BY m.id LIMIT ?2",
     )?;
     let rows = stmt
-        .query_map(params![after_id, limit], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })?
+        .query_map(params![after_id, limit], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
+}
+
+/// Opened messages after `after_id` with the whole message as stored.
+pub fn stored_messages(c: &Connection, after_id: i64, limit: u32) -> Result<Vec<(i64, Vec<u8>)>> {
+    let mut stmt =
+        c.prepare("SELECT message_id, raw FROM bodies WHERE message_id > ?1 ORDER BY message_id LIMIT ?2")?;
+    let rows = stmt
+        .query_map(params![after_id, limit], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Replaces the text of an opened message, in the search index too.
+pub fn set_body_text(c: &Connection, message_id: i64, text: Option<&str>) -> Result<()> {
+    c.execute(
+        "UPDATE bodies SET text = ?2 WHERE message_id = ?1",
+        params![message_id, text],
+    )?;
+    c.execute(
+        "UPDATE messages_fts SET body = ?2 WHERE rowid = ?1",
+        params![message_id, text.map(index_text).unwrap_or_default()],
+    )?;
+    Ok(())
+}
+
+/// Has the background loader read the text of every message that was not opened again.
+pub fn reload_texts(c: &Connection) -> Result<()> {
+    c.execute(
+        "UPDATE messages SET text_state = 0 WHERE text_state != 0 \
+         AND NOT EXISTS (SELECT 1 FROM bodies b WHERE b.message_id = messages.id)",
+        [],
+    )?;
+    Ok(())
 }
 
 pub fn set_preview(c: &Connection, id: i64, preview: &str) -> Result<()> {
@@ -1965,10 +1992,39 @@ mod tests {
             upsert_message(c, &msg("a1", inbox, 1, "p1", "p1", 10), false)?;
             let id = list_messages(c, &View::Folder { folder_id: inbox }, 0, 10, false)?.items[0].id;
             let rows = preview_sources(c, 0, 10)?;
-            assert_eq!(rows, vec![(id, "Quarterly report attached".to_string(), None)]);
+            assert_eq!(rows, vec![(id, "Quarterly report attached".to_string())]);
             set_preview(c, id, "Report")?;
             assert_eq!(get_summary(c, id)?.preview, "Report");
             assert!(preview_sources(c, id, 10)?.is_empty());
+
+            // A text read ahead is read again; an opened mail keeps its own and leaves the list.
+            let state = |c: &Connection| -> Result<i64> {
+                Ok(
+                    c.query_row("SELECT text_state FROM messages WHERE id = ?1", [id], |r| {
+                        r.get(0)
+                    })?,
+                )
+            };
+            c.execute("UPDATE messages SET text_state = 1 WHERE id = ?1", [id])?;
+            reload_texts(c)?;
+            assert_eq!(state(c)?, 0);
+            let body = BodyRow {
+                text: Some("old".into()),
+                html: None,
+                has_remote: false,
+                attachments: vec![],
+            };
+            save_body(c, id, &body, b"raw")?;
+            c.execute("UPDATE messages SET text_state = 1 WHERE id = ?1", [id])?;
+            reload_texts(c)?;
+            assert_eq!(state(c)?, 1);
+            assert!(preview_sources(c, 0, 10)?.is_empty());
+            assert_eq!(stored_messages(c, 0, 10)?, vec![(id, b"raw".to_vec())]);
+            set_body_text(c, id, Some("new text"))?;
+            let text: String = c.query_row("SELECT text FROM bodies WHERE message_id = ?1", [id], |r| {
+                r.get(0)
+            })?;
+            assert_eq!(text, "new text");
             Ok(())
         })
         .unwrap();

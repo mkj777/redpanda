@@ -36,9 +36,7 @@ pub fn parse_header(header: &[u8], partial_text: Option<&[u8]>) -> ParsedHeader 
         return ParsedHeader::default();
     };
     let preview = if partial_text.is_some() {
-        msg.body_preview(PREVIEW_CHARS * 2)
-            .map(|p| clean_preview(&p))
-            .unwrap_or_default()
+        message_text(&msg).map(|p| clean_preview(&p)).unwrap_or_default()
     } else {
         String::new()
     };
@@ -220,9 +218,14 @@ fn strip_css(s: &str) -> String {
     }
 }
 
-/// Drops runs like `*****`, `-----` or `=====` that plain text uses as lines.
+/// Drops links, which say nothing in a preview, and runs like `*****`, `-----` or `=====` that
+/// plain text uses as lines.
 fn drop_rules(word: &str) -> Option<String> {
     const RULES: &str = "*-=_~#+^|";
+    let lower = word.to_ascii_lowercase();
+    if lower.contains("://") || lower.contains("www.") || lower.contains("mailto:") {
+        return None;
+    }
     let mut out = String::with_capacity(word.len());
     let chars: Vec<char> = word.chars().collect();
     let mut i = 0;
@@ -366,7 +369,7 @@ pub fn parse_body(raw: &[u8]) -> ParsedBody {
         .collect();
 
     ParsedBody {
-        text: msg.body_text(0).map(|t| t.into_owned()),
+        text: message_text(&msg),
         html,
         has_remote,
         attachments,
@@ -497,7 +500,84 @@ pub fn part_text(bytes: &[u8], subtype: &str, charset: Option<&str>, encoding: &
     .into_bytes();
     raw.extend_from_slice(bytes);
     let msg = MessageParser::default().parse(&raw)?;
-    msg.body_text(0).map(|t| t.into_owned())
+    message_text(&msg)
+}
+
+/// The plain text of a whole message, without the rest [`parse_body`] does.
+pub fn text_of(raw: &[u8]) -> Option<String> {
+    message_text(&MessageParser::default().parse(raw)?)
+}
+
+/// The plain text of a message, made from its HTML when it has no text part.
+fn message_text(msg: &Message) -> Option<String> {
+    let part = msg.parts.get(*msg.text_body.first()? as usize)?;
+    match &part.body {
+        PartType::Text(text) => Some(text.to_string()),
+        PartType::Html(html) => Some(html_to_text(html)),
+        _ => None,
+    }
+}
+
+/// Tags whose text stands apart from what follows.
+const BLOCK_TAGS: &[&str] = &[
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "center",
+    "dd",
+    "div",
+    "dl",
+    "dt",
+    "footer",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "hr",
+    "li",
+    "main",
+    "nav",
+    "ol",
+    "p",
+    "pre",
+    "section",
+    "table",
+    "td",
+    "th",
+    "tr",
+    "ul",
+];
+
+/// HTML as plain text. `mail_parser` starts a new line only at `<br>` and `</p>`, so text in
+/// separate `<div>`s, headings or table cells ran together: "Sign in to ClaudeClick the button".
+pub fn html_to_text(html: &str) -> String {
+    let mut marked = String::with_capacity(html.len() + html.len() / 8);
+    let mut last = 0;
+    for (at, _) in html.match_indices('<') {
+        let rest = &html[at + 1..];
+        let rest = rest.strip_prefix('/').unwrap_or(rest);
+        let end = rest
+            .find(|c: char| !c.is_ascii_alphanumeric())
+            .unwrap_or(rest.len());
+        let name = rest[..end].to_ascii_lowercase();
+        if BLOCK_TAGS.contains(&name.as_str()) {
+            marked.push_str(&html[last..at]);
+            marked.push_str("<br>");
+            last = at;
+        }
+    }
+    marked.push_str(&html[last..]);
+    let text = mail_parser::decoders::html::html_to_text(&marked);
+    // Layout markup leaves many empty lines behind.
+    text.lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Decodes RFC 2047 encoded words, as in `=?UTF-8?Q?Rechnung_M=C3=A4rz.pdf?=`.
@@ -554,6 +634,24 @@ Content-Type: text/plain; charset=utf-8\r\n\
             "A & B, x{y} and AT&T, Mehr..."
         );
         assert_eq!(clean_preview("Hallo\u{200C}\u{034F} Welt"), "Hallo Welt");
+        assert_eq!(
+            clean_preview("Scalable Capital https://view.mailer.example/?qs=AC7 [www.example.com] (https://x.example) Hallo <mailto:a@b.de>"),
+            "Scalable Capital Hallo"
+        );
+    }
+
+    #[test]
+    fn html_blocks_keep_apart() {
+        let text = html_to_text(
+            "<html><head><style>p{color:red}</style></head><body><h1>Sign in to Claude</h1>\
+             <div>Click the button</div><table><tr><td>One</td><td>Two</td></tr></table>\
+             <p>A <b>bold</b> word</p></body></html>",
+        );
+        assert_eq!(text, "Sign in to Claude\nClick the button\nOne\nTwo\nA bold word");
+        assert_eq!(
+            clean_preview(&text),
+            "Sign in to Claude Click the button One Two A bold word"
+        );
     }
 
     #[test]

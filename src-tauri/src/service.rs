@@ -129,8 +129,8 @@ impl App {
         }
     }
 
-    /// Builds the previews in the list again when [`crate::mime::parse::clean_preview`] changed
-    /// since, from the text when it is loaded. In small batches, so the app keeps responding.
+    /// Builds texts and previews again when [`crate::mime::parse::clean_preview`] or the way text
+    /// is made from HTML changed since. In small batches, so the app keeps responding.
     pub fn refresh_previews(&self) -> Result<()> {
         let db = &self.core.db;
         if db
@@ -140,6 +140,32 @@ impl App {
         {
             return Ok(());
         }
+        // Opened mails: their text is made again from the stored message.
+        let mut after = 0;
+        loop {
+            let batch = db.with(|c| queries::stored_messages(c, after, 50))?;
+            let Some(last) = batch.last() else { break };
+            after = last.0;
+            let texts: Vec<_> = batch
+                .iter()
+                .map(|(id, raw)| (*id, mime::parse::text_of(raw)))
+                .collect();
+            db.with(|c| {
+                let tx = c.transaction()?;
+                for (id, text) in &texts {
+                    queries::set_body_text(&tx, *id, text.as_deref())?;
+                    let preview = text.as_deref().map(mime::parse::clean_preview);
+                    if let Some(p) = preview.filter(|p| !p.is_empty()) {
+                        queries::set_preview(&tx, *id, &p)?;
+                    }
+                }
+                tx.commit()?;
+                Ok(())
+            })?;
+        }
+        // Mails whose text was only read ahead get it again from the server, newest first. Until
+        // then their preview is cleaned as it is.
+        db.with(|c| queries::reload_texts(c))?;
         let mut after = 0;
         loop {
             let batch = db.with(|c| queries::preview_sources(c, after, 500))?;
@@ -147,8 +173,8 @@ impl App {
             after = last.0;
             db.with(|c| {
                 let tx = c.transaction()?;
-                for (id, preview, text) in &batch {
-                    let fresh = mime::parse::clean_preview(text.as_deref().unwrap_or(preview));
+                for (id, preview) in &batch {
+                    let fresh = mime::parse::clean_preview(preview);
                     if fresh != *preview {
                         queries::set_preview(&tx, *id, &fresh)?;
                     }
@@ -1275,7 +1301,7 @@ const SETTING_HTML_VERSION: &str = "html_version";
 const HTML_VERSION: &str = "2";
 const SETTING_PREVIEW_VERSION: &str = "preview_version";
 /// Raise when `clean_preview` changes its output, so stored previews are built again.
-const PREVIEW_VERSION: &str = "1";
+const PREVIEW_VERSION: &str = "2";
 const SETTING_INSTALLING_UPDATE: &str = "installing_update";
 
 #[derive(Debug, Clone, Serialize)]
