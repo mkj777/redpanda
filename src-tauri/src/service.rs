@@ -1301,7 +1301,7 @@ const SETTING_HTML_VERSION: &str = "html_version";
 const HTML_VERSION: &str = "2";
 const SETTING_PREVIEW_VERSION: &str = "preview_version";
 /// Raise when `clean_preview` changes its output, so stored previews are built again.
-const PREVIEW_VERSION: &str = "2";
+const PREVIEW_VERSION: &str = "3";
 const SETTING_INSTALLING_UPDATE: &str = "installing_update";
 
 #[derive(Debug, Clone, Serialize)]

@@ -84,9 +84,10 @@ pub fn plan(bs: &BodyStructure) -> Plan {
     }
 }
 
-/// The part a reader sees as the text: plain text over HTML only where both say the same
-/// (multipart/alternative), otherwise the first text in the message. A mailing list's plain
-/// footer after an HTML body is not the text.
+/// The part a reader sees as the text: HTML over plain text where both say the same
+/// (multipart/alternative), since senders often generate the plain one carelessly, with
+/// entities, style sheets or words run together; otherwise the first text in the message. A
+/// mailing list's plain footer after an HTML body is not the text.
 fn text_part(bs: &BodyStructure, path: &[u32]) -> Option<TextPart> {
     match bs {
         BodyStructure::Multipart { common, bodies, .. } => {
@@ -99,7 +100,7 @@ fn text_part(bs: &BodyStructure, path: &[u32]) -> Option<TextPart> {
                 let found: Vec<TextPart> = children.collect();
                 found
                     .iter()
-                    .find(|t| t.subtype == "plain")
+                    .find(|t| t.subtype == "html")
                     .or(found.first())
                     .cloned()
             } else {
@@ -443,7 +444,7 @@ mod tests {
     }
 
     #[test]
-    fn plain_text_wins_and_attachments_are_named() {
+    fn html_wins_and_attachments_are_named() {
         let pdf = BodyStructure::Basic {
             common: common(
                 "application",
@@ -468,8 +469,8 @@ mod tests {
         );
         let p = plan(&multipart("mixed", vec![body, pdf]));
         let t = p.text.unwrap();
-        assert_eq!(t.section(), "1.1.2");
-        assert_eq!(t.subtype, "plain");
+        assert_eq!(t.section(), "1.1.1");
+        assert_eq!(t.subtype, "html");
         assert_eq!(p.attachments, ["BD85386379.pdf"]);
     }
 

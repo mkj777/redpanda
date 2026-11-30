@@ -508,9 +508,18 @@ pub fn text_of(raw: &[u8]) -> Option<String> {
     message_text(&MessageParser::default().parse(raw)?)
 }
 
-/// The plain text of a message, made from its HTML when it has no text part.
+/// The text of a message as the reader sees it: made from the HTML when there is one, since the
+/// plain part senders add is often generated carelessly.
 fn message_text(msg: &Message) -> Option<String> {
-    let part = msg.parts.get(*msg.text_body.first()? as usize)?;
+    let html = msg
+        .html_body
+        .first()
+        .and_then(|i| msg.parts.get(*i as usize))
+        .filter(|p| matches!(p.body, PartType::Html(_)));
+    let part = match html {
+        Some(part) => part,
+        None => msg.parts.get(*msg.text_body.first()? as usize)?,
+    };
     match &part.body {
         PartType::Text(text) => Some(text.to_string()),
         PartType::Html(html) => Some(html_to_text(html)),
@@ -638,6 +647,19 @@ Content-Type: text/plain; charset=utf-8\r\n\
             clean_preview("Scalable Capital https://view.mailer.example/?qs=AC7 [www.example.com] (https://x.example) Hallo <mailto:a@b.de>"),
             "Scalable Capital Hallo"
         );
+    }
+
+    #[test]
+    fn text_comes_from_the_html_when_there_is_one() {
+        let raw = b"Content-Type: multipart/alternative; boundary=b\r\n\r\n\
+            --b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n\
+            This sign-in looks differentMUST GAP\r\n\
+            --b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+            <h1>This sign-in looks different</h1><div>MUST GAP</div>\r\n\
+            --b--\r\n";
+        assert_eq!(text_of(raw).unwrap(), "This sign-in looks different\nMUST GAP");
+        let plain = b"Content-Type: text/plain; charset=utf-8\r\n\r\nJust text\r\n";
+        assert_eq!(text_of(plain).unwrap().trim(), "Just text");
     }
 
     #[test]
