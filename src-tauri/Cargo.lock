@@ -3870,7 +3870,7 @@ dependencies = [
 
 [[package]]
 name = "redpanda"
-version = "0.1.97"
+version = "0.1.98"
 dependencies = [
  "ammonia",
  "async-imap",
