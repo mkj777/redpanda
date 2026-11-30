@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/format";
 import { Button, Dialog } from "./ui";
 
-type Access = "read" | "drafts" | "send";
+type Access = "read" | "drafts" | "delete" | "send";
 
 /** The MCP tools in `src-tauri/src/mcp/tools.rs`, whose tests check this list against them. */
 const TOOLS: { name: string; access: Access }[] = [
@@ -18,12 +18,14 @@ const TOOLS: { name: string; access: Access }[] = [
   { name: "read_draft", access: "read" },
   { name: "create_draft", access: "drafts" },
   { name: "update_draft", access: "drafts" },
+  { name: "delete_draft", access: "delete" },
   { name: "send_mail", access: "send" },
 ];
 
 const BADGE: Record<Access, string> = {
   read: "text-muted",
   drafts: "text-accent",
+  delete: "text-danger",
   send: "text-danger",
 };
 

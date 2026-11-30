@@ -547,6 +547,17 @@ impl MailTools {
         to_json(json!({ "draftId": p.draft_id }))
     }
 
+    /// Deletes a draft saved in redpanda. Only drafts, never mail. When the user has the draft
+    /// open in redpanda, their next edit there saves it again.
+    #[tool(annotations(title = "Delete draft", read_only_hint = false, destructive_hint = true))]
+    fn delete_draft(&self, Parameters(p): Parameters<DraftId>) -> ToolResult {
+        let d = self.app.get_draft(p.draft_id).map_err(err)?;
+        self.app.delete_draft(p.draft_id).map_err(err)?;
+        self.app.core.mail_changed(&d.account_id, None);
+        tracing::info!(tool = "delete_draft", account = %d.account_id, "mcp");
+        Ok("deleted".into())
+    }
+
     /// Sends an email right away. Show the user sender, recipients and text first.
     #[tool(annotations(
         title = "Send email",

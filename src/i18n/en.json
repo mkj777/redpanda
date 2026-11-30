@@ -302,7 +302,8 @@
     "access": {
       "read": "Read only",
       "drafts": "Writes drafts",
-      "send": "Sends email"
+      "send": "Sends email",
+      "delete": "Deletes drafts"
     },
     "tools": {
       "list_accounts": {
@@ -348,6 +349,10 @@
       "update_draft": {
         "title": "Change draft",
         "text": "Changes only what Claude names. If you have the draft open in redpanda, your next edit there wins."
+      },
+      "delete_draft": {
+        "title": "Delete draft",
+        "text": "Deletes a draft in redpanda, never mail. If you have it open in redpanda, your next edit there saves it again."
       },
       "send_mail": {
         "title": "Send email",

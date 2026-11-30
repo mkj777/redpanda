@@ -302,7 +302,8 @@
     "access": {
       "read": "Nur lesen",
       "drafts": "Schreibt Entwürfe",
-      "send": "Sendet E-Mails"
+      "send": "Sendet E-Mails",
+      "delete": "Löscht Entwürfe"
     },
     "tools": {
       "list_accounts": {
@@ -348,6 +349,10 @@
       "update_draft": {
         "title": "Entwurf ändern",
         "text": "Ändert nur, was Claude angibt. Hast du den Entwurf in redpanda offen, gilt deine nächste Eingabe dort."
+      },
+      "delete_draft": {
+        "title": "Entwurf löschen",
+        "text": "Löscht einen Entwurf in redpanda, nie eine E-Mail. Hast du ihn in redpanda offen, speichert ihn deine nächste Eingabe dort wieder."
       },
       "send_mail": {
         "title": "E-Mail senden",

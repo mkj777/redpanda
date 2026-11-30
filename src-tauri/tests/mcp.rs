@@ -291,6 +291,13 @@ async fn claude_reads_and_sends() {
     assert_eq!(read["cc"], json!([user]));
     let list = call_json(&client, "list_drafts", json!({})).await;
     assert!(list.as_array().unwrap().iter().any(|d| d["id"] == draft_id));
+    call(&client, "delete_draft", json!({ "draft_id": draft_id }))
+        .await
+        .unwrap();
+    assert!(app.get_draft(draft_id).is_err());
+    assert!(call(&client, "delete_draft", json!({ "draft_id": draft_id }))
+        .await
+        .is_err());
 
     // A new key locks out the old one right away.
     *key.write().unwrap() = "rp_rotated".into();
