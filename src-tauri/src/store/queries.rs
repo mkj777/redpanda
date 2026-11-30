@@ -1199,9 +1199,10 @@ pub fn mark_unsubscribed(c: &Connection, account_id: &str, sender: &str, method:
     Ok(())
 }
 
-/// Newsletter senders per account: the ones still subscribed first, the busiest of those on
-/// top. `recent_since` starts the window for [`Subscription::recent`].
-pub fn list_subscriptions(c: &Connection, recent_since: i64) -> Result<Vec<Subscription>> {
+/// Newsletter senders per account: the ones that sent since `active_since` first, the busiest
+/// of those on top, then the quiet ones, newest first. `recent_since` starts the window for
+/// [`Subscription::recent`].
+pub fn list_subscriptions(c: &Connection, recent_since: i64, active_since: i64) -> Result<Vec<Subscription>> {
     // Copies of one message in several folders (Gmail labels) count once, as in the list.
     let sql = format!(
         "WITH v AS ( \
@@ -1222,10 +1223,10 @@ pub fn list_subscriptions(c: &Connection, recent_since: i64) -> Result<Vec<Subsc
          ) \
          SELECT id, account_id, from_name, from_addr, date, unsubscribe, unsubscribed_at, total, recent, since \
          FROM s WHERE rn = 1 \
-         ORDER BY unsubscribed_at IS NOT NULL, recent DESC, total DESC, date DESC"
+         ORDER BY date >= ?2 DESC, recent DESC, date DESC"
     );
     let mut stmt = c.prepare(&sql)?;
-    let rows = stmt.query_map([recent_since], |r| {
+    let rows = stmt.query_map([recent_since, active_since], |r| {
         Ok((
             r.get::<_, i64>(0)?,
             r.get::<_, String>(1)?,
@@ -1255,6 +1256,7 @@ pub fn list_subscriptions(c: &Connection, recent_since: i64) -> Result<Vec<Subsc
             last_date,
             total,
             recent,
+            active: last_date >= active_since,
             since_unsubscribed: since,
             unsubscribe: info,
         });
@@ -1966,7 +1968,7 @@ mod tests {
             upsert_message(c, &newsletter(junk, 5, "j1", "deals@spam.example", today), false)?;
             upsert_message(c, &msg("a1", inbox, 6, "p1", "p1", today), false)?;
 
-            let subs = list_subscriptions(c, today - 30 * day)?;
+            let subs = list_subscriptions(c, today - 30 * day, today - 50 * day)?;
             let senders: Vec<_> = subs.iter().map(|s| s.sender.email.to_lowercase()).collect();
             assert_eq!(
                 senders,
@@ -1974,20 +1976,27 @@ mod tests {
                 "no spam, no ordinary mail"
             );
             assert_eq!((subs[0].total, subs[0].recent), (2, 1));
+            assert!(subs[0].active);
+            assert!(!subs[1].active, "quiet for longer than the window");
             assert_eq!(subs[0].unsubscribe.method, Method::OneClick);
             assert_eq!(subs[0].unsubscribe.target, "shop.example");
             let latest = subs[0].latest_id;
             assert_eq!(get_summary(c, latest)?.date, today - 2 * day);
 
-            // Unsubscribed senders move to the end and count what still arrives.
+            // Unsubscribed senders that still send stay with the active ones and count what
+            // still arrives.
             let row = unsubscribe_row(c, latest)?.unwrap();
             assert_eq!(row.folder_role, "inbox");
             mark_unsubscribed(c, "a1", &row.sender, Method::OneClick)?;
             c.execute("UPDATE unsubscribed SET at = ?1", [today - 3 * day])?;
-            let subs = list_subscriptions(c, today - 30 * day)?;
-            assert_eq!(subs[0].sender.email, "club@verein.example");
-            assert_eq!(subs[1].unsubscribe.unsubscribed_at, Some(today - 3 * day));
-            assert_eq!(subs[1].since_unsubscribed, 1);
+            let subs = list_subscriptions(c, today - 30 * day, today - 50 * day)?;
+            assert_eq!(subs[1].sender.email, "club@verein.example");
+            assert_eq!(subs[0].unsubscribe.unsubscribed_at, Some(today - 3 * day));
+            assert_eq!(subs[0].since_unsubscribed, 1);
+            // Among active senders the busier one comes first.
+            let subs = list_subscriptions(c, today - 30 * day, today - 70 * day)?;
+            assert!(subs.iter().all(|s| s.active));
+            assert_eq!(subs[1].sender.email, "club@verein.example");
             assert!(unsubscribe_row(c, latest)?.unwrap().unsubscribed_at.is_some());
 
             let mail = list_messages(

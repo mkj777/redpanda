@@ -22,6 +22,7 @@ import {
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Account, Folder, FolderRole, View } from "@/lib/ipc";
+import { api } from "@/lib/ipc";
 import { cn } from "@/lib/format";
 import { compose } from "@/lib/actions";
 import { useMail } from "@/stores/mail";
@@ -145,6 +146,16 @@ function StatusIcon({ account }: { account: Account }) {
   }
 }
 
+/** Checks every account for new mail. */
+function SyncButton({ className }: { className?: string }) {
+  const { t } = useTranslation();
+  return (
+    <IconButton label={t("list.refresh")} className={cn("shrink-0", className)} onClick={() => void api.syncNow()}>
+      <RefreshCw size={15} />
+    </IconButton>
+  );
+}
+
 export function Sidebar({ collapsed }: { collapsed: boolean }) {
   const { t } = useTranslation();
   const { accounts, folders, unified, view, setView } = useMail();
@@ -168,7 +179,15 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
   };
 
   const unifiedRows: { view: View; icon: LucideIcon; label: string; count: number; hide?: boolean }[] = [
-    { view: { kind: "unified", which: "starred" }, icon: Star, label: t("nav.starred"), count: 0 },
+    {
+      view: { kind: "unified", which: "starred" },
+      icon: Star,
+      label: t("nav.starred"),
+      count: 0,
+      // Shows up with the first starred mail. Stays while open, so unstarring the last one there
+      // does not pull the view away.
+      hide: unified.starred === 0 && !(view.kind === "unified" && view.which === "starred"),
+    },
     { view: { kind: "unified", which: "inbox" }, icon: Inbox, label: t("nav.allInboxes"), count: unified.inboxUnread },
     { view: { kind: "unified", which: "unread" }, icon: Mail, label: t("nav.unread"), count: unified.unread },
     { view: { kind: "drafts" }, icon: FileText, label: t("nav.drafts"), count: unified.drafts },
@@ -180,20 +199,24 @@ export function Sidebar({ collapsed }: { collapsed: boolean }) {
 
   return (
     <nav className="flex h-full flex-col bg-sidebar" aria-label={t("nav.label")}>
-      <div className={cn("flex h-12 shrink-0 items-center border-b border-line", collapsed ? "justify-center" : "px-3")}>
+      <div className={cn("flex h-12 shrink-0 items-center border-b border-line", collapsed ? "justify-center" : "gap-1 px-3")}>
         {collapsed ? (
           <IconButton label={t("nav.compose")} shortcut="C" onClick={() => compose()}>
             <PenSquare size={17} />
           </IconButton>
         ) : (
-          <Button variant="soft" className="w-full" onClick={() => compose()}>
-            <PenSquare size={15} />
-            {t("nav.compose")}
-          </Button>
+          <>
+            <Button variant="soft" className="min-w-0 flex-1" onClick={() => compose()}>
+              <PenSquare size={15} />
+              {t("nav.compose")}
+            </Button>
+            <SyncButton />
+          </>
         )}
       </div>
 
       <div className={cn("min-h-0 flex-1 overflow-y-auto py-2", collapsed ? "flex flex-col gap-1 px-1" : "px-2")}>
+        {collapsed && <SyncButton className="mx-auto" />}
         {unifiedRows
           .filter((r) => !r.hide)
           .map((r) => (

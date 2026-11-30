@@ -181,6 +181,10 @@ const lists: Record<string, { from: Address; info: Omit<UnsubscribeInfo, "unsubs
     from: addr("Bücherhalle", "newsletter@buecherhalle.example"),
     info: { method: "mail", target: "newsletter-ende@buecherhalle.example", hasPage: true },
   },
+  moebel: {
+    from: addr("Möbelhaus Nord", "service@moebelhaus-nord.example"),
+    info: { method: "web", target: "moebelhaus-nord.example", hasPage: true },
+  },
   gewinn: {
     from: addr("Gewinnspiel Zentrale", "deals@gewinn.example"),
     info: { method: "one_click", target: "gewinn.example", hasPage: true },
@@ -344,6 +348,8 @@ newsletter("acc-gmx", "fernweh", "Herbstferien am Meer", 33 * day, "Die schönst
 newsletter("acc-gmail", "konzerthaus", "Programm im November", 5 * day, "Jazz am Sonntag, Kammermusik am Donnerstag.");
 newsletter("acc-gmail", "konzerthaus", "Saisonstart: Karten sichern", 30 * day, "Der Vorverkauf für die neue Saison läuft.");
 newsletter("acc-gmail", "buecherhalle", "Sommerleseclub: die Gewinner", 35 * day, "Danke an alle, die mitgelesen haben.");
+// Quiet for longer than half a year.
+newsletter("acc-gmail", "moebel", "Frühjahrsaktion im Möbelhaus", 220 * day, "Sofas und Sessel bis zu 30 Prozent günstiger.");
 newsletter("acc-gmail", "gewinn", "Sie haben gewonnen!", 2 * hour, "Bestätigen Sie jetzt Ihren Gewinn.", {
   folderId: folderOf("acc-gmail", "junk").id,
 });
@@ -430,16 +436,14 @@ function subscriptions(): Subscription[] {
         lastDate: latest.date,
         total: list.length,
         recent: list.filter((m) => m.date >= now - 30 * day).length,
+        active: latest.date >= now - 183 * day,
         sinceUnsubscribed: at == null ? 0 : list.filter((m) => m.date > at).length,
         unsubscribedAt: at,
       };
     })
     .sort(
       (a, b) =>
-        Number(a.unsubscribedAt != null) - Number(b.unsubscribedAt != null) ||
-        b.recent - a.recent ||
-        b.total - a.total ||
-        b.lastDate - a.lastDate,
+        Number(b.active) - Number(a.active) || b.recent - a.recent || b.lastDate - a.lastDate,
     );
 }
 

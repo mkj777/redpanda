@@ -34,7 +34,7 @@ redpanda can serve as an MCP server, so Claude Code reads and writes mail for yo
 
 For Claude Desktop, click "Add to Claude Desktop" in the same place and restart Claude Desktop. It then starts `redpanda.exe --mcp-stdio`, a small bridge that passes its messages on to the running redpanda and starts redpanda in the notification area when it isn't running. The bridge reads the key itself, so it isn't written into Claude Desktop's config.
 
-The tools: `list_accounts`, `list_folders`, `list_messages`, `search_messages`, `read_message`, `read_thread`, `get_attachment`, `create_draft` and `send_mail`. Reading through Claude doesn't mark mail as read. Claude Code and Claude Desktop ask before every tool call they haven't been allowed; keep `send_mail` on asking, so you see every email before it goes out.
+The tools: `list_accounts`, `list_folders`, `list_messages`, `search_messages`, `read_message`, `read_thread`, `get_attachment`, `list_drafts`, `read_draft`, `create_draft`, `update_draft` and `send_mail`. Reading through Claude doesn't mark mail as read. Claude Code and Claude Desktop ask before every tool call they haven't been allowed; keep `send_mail` on asking, so you see every email before it goes out.
 
 The server listens on `127.0.0.1` only, needs the key shown in the settings, and only runs while redpanda does (also in the notification area). Details in [ADR 0008](docs/adr/0008-mcp-server.md) and, for Claude Desktop, [ADR 0010](docs/adr/0010-claude-desktop-bridge.md).
 

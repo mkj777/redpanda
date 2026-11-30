@@ -148,6 +148,8 @@ export interface Subscription extends UnsubscribeInfo {
   total: number;
   /** Mails in the last 30 days. */
   recent: number;
+  /** Sent something in the last six months. The others were most likely left already. */
+  active: boolean;
   sinceUnsubscribed: number;
 }
 

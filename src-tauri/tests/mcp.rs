@@ -80,6 +80,8 @@ async fn claude_reads_and_sends() {
         .with_env_filter("redpanda_lib=info")
         .with_test_writer()
         .try_init();
+    // The MCP client's HTTP stack brings no TLS crypto of its own.
+    let _ = tokio_rustls::rustls::crypto::ring::default_provider().install_default();
     let user = format!("m{}@example.com", &uuid::Uuid::new_v4().simple().to_string()[..8]);
 
     let core = Arc::new(Core::new(
@@ -275,6 +277,20 @@ async fn claude_reads_and_sends() {
     .await;
     let draft_id = draft["draftId"].as_i64().unwrap();
     assert_eq!(app.get_draft(draft_id).unwrap().subject, "Later");
+
+    // Changing a draft keeps what is not given.
+    call_json(
+        &client,
+        "update_draft",
+        json!({"draft_id": draft_id, "body": "New text", "cc": [user]}),
+    )
+    .await;
+    let read = call_json(&client, "read_draft", json!({ "draft_id": draft_id })).await;
+    assert_eq!(read["subject"], "Later");
+    assert_eq!(read["body"], "New text");
+    assert_eq!(read["cc"], json!([user]));
+    let list = call_json(&client, "list_drafts", json!({})).await;
+    assert!(list.as_array().unwrap().iter().any(|d| d["id"] == draft_id));
 
     // A new key locks out the old one right away.
     *key.write().unwrap() = "rp_rotated".into();

@@ -198,6 +198,32 @@ pub struct Mail {
     pub attachments: Vec<String>,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct DraftId {
+    /// A draft id from list_drafts or create_draft.
+    pub draft_id: i64,
+}
+
+/// Only the fields given change, the others stay as they are.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct DraftChanges {
+    /// A draft id from list_drafts or create_draft.
+    pub draft_id: i64,
+    /// Address to send from: an account's own address or one of its senders from list_accounts.
+    pub from: Option<String>,
+    /// Replaces all recipients. Recipients as "Name <a@b>" or "a@b".
+    pub to: Option<Vec<String>>,
+    /// Replaces all Cc recipients, an empty list removes them.
+    pub cc: Option<Vec<String>>,
+    /// Replaces all Bcc recipients, an empty list removes them.
+    pub bcc: Option<Vec<String>>,
+    pub subject: Option<String>,
+    /// Replaces the whole plain text.
+    pub body: Option<String>,
+    /// Replaces the list of attached local files, an empty list removes them.
+    pub attachments: Option<Vec<String>>,
+}
+
 #[derive(Clone)]
 pub struct MailTools {
     app: Arc<App>,
@@ -249,6 +275,29 @@ impl MailTools {
         }
         Ok(draft)
     }
+
+    /// The address a draft goes out from.
+    fn draft_sender(&self, d: &Draft) -> Result<String, String> {
+        if let Some(email) = &d.from_email {
+            return Ok(email.clone());
+        }
+        let accounts = self.app.list_accounts().map_err(err)?;
+        Ok(accounts
+            .into_iter()
+            .find(|a| a.account.id == d.account_id)
+            .map(|a| a.account.email)
+            .unwrap_or_default())
+    }
+}
+
+fn draft_summary(d: &Draft, from: String) -> Value {
+    json!({
+        "id": d.id,
+        "from": from,
+        "to": addresses(&d.to),
+        "subject": d.subject,
+        "updated": date(d.updated_at),
+    })
 }
 
 #[tool_router]
@@ -438,6 +487,64 @@ impl MailTools {
         self.app.core.mail_changed(&draft.account_id, None);
         tracing::info!(tool = "create_draft", account = %draft.account_id, "mcp");
         to_json(json!({ "draftId": id }))
+    }
+
+    /// The drafts saved in redpanda, the ones the user started as well, last changed first.
+    #[tool(annotations(title = "List drafts", read_only_hint = true))]
+    fn list_drafts(&self) -> ToolResult {
+        let drafts = self.app.list_drafts().map_err(err)?;
+        let list = drafts
+            .iter()
+            .map(|d| Ok(draft_summary(d, self.draft_sender(d)?)))
+            .collect::<Result<Vec<_>, String>>()?;
+        to_json(Value::Array(list))
+    }
+
+    /// A draft with its recipients, text and attached files.
+    #[tool(annotations(title = "Read draft", read_only_hint = true))]
+    fn read_draft(&self, Parameters(p): Parameters<DraftId>) -> ToolResult {
+        let d = self.app.get_draft(p.draft_id).map_err(err)?;
+        let mut v = draft_summary(&d, self.draft_sender(&d)?);
+        let o = v.as_object_mut().expect("summary is an object");
+        o.insert("cc".into(), json!(addresses(&d.cc)));
+        o.insert("bcc".into(), json!(addresses(&d.bcc)));
+        o.insert("body".into(), json!(d.body));
+        o.insert("attachments".into(), json!(d.attachments));
+        o.insert("replyToMessageId".into(), json!(d.reply_to_message_id));
+        o.insert("forwardMessageId".into(), json!(d.forward_from_message_id));
+        to_json(v)
+    }
+
+    /// Changes a draft saved in redpanda. Only the fields given change. When the user has the
+    /// draft open in redpanda, their next edit there overwrites the change.
+    #[tool(annotations(title = "Update draft", read_only_hint = false, destructive_hint = false))]
+    fn update_draft(&self, Parameters(p): Parameters<DraftChanges>) -> ToolResult {
+        let mut d = self.app.get_draft(p.draft_id).map_err(err)?;
+        if let Some(from) = p.from {
+            (d.account_id, d.from_email) = self.app.resolve_sender(&from).map_err(err)?;
+        }
+        if let Some(to) = p.to {
+            d.to = parse_addresses(&to)?;
+        }
+        if let Some(cc) = p.cc {
+            d.cc = parse_addresses(&cc)?;
+        }
+        if let Some(bcc) = p.bcc {
+            d.bcc = parse_addresses(&bcc)?;
+        }
+        if let Some(subject) = p.subject {
+            d.subject = subject.trim().to_string();
+        }
+        if let Some(body) = p.body {
+            d.body = body;
+        }
+        if let Some(attachments) = p.attachments {
+            d.attachments = attachments;
+        }
+        self.app.save_draft(&d).map_err(err)?;
+        self.app.core.mail_changed(&d.account_id, None);
+        tracing::info!(tool = "update_draft", account = %d.account_id, "mcp");
+        to_json(json!({ "draftId": p.draft_id }))
     }
 
     /// Sends an email right away. Show the user sender, recipients and text first.

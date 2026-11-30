@@ -40,6 +40,8 @@ function SubscriptionRow({ s, selected, showAccount }: { s: Subscription; select
       className={cn(
         "group flex h-[60px] cursor-default items-center gap-3 border-b border-line pl-4 pr-3",
         selected ? "bg-selected" : "hover:bg-hover",
+        // Quiet for half a year: most likely left already.
+        !s.active && !selected && "opacity-50",
       )}
     >
       <div className="min-w-0 flex-1">
@@ -73,7 +75,7 @@ function SubscriptionRow({ s, selected, showAccount }: { s: Subscription; select
   );
 }
 
-/** Newsletter senders for the middle column: still subscribed first, then the ones left. */
+/** Newsletter senders for the middle column: the busiest first, the quiet ones greyed at the end. */
 export function SubscriptionList() {
   const { t } = useTranslation();
   const { subscriptions, selectedSub, loading, multiAccount } = useMail(
@@ -98,16 +100,10 @@ export function SubscriptionList() {
     const key = subscriptionKey(s);
     return <SubscriptionRow key={key} s={s} selected={key === selectedSub} showAccount={multiAccount} />;
   };
-  const left = subscriptions.filter((s) => s.unsubscribedAt != null);
+  // The list comes sorted, the active ones first.
   return (
     <div role="listbox" aria-label={t("nav.subscriptions")} className="min-h-0 flex-1 overflow-y-auto">
-      {subscriptions.filter((s) => s.unsubscribedAt == null).map(row)}
-      {left.length > 0 && (
-        <div className="flex h-8 items-center border-b border-line bg-bg px-4 text-xs font-medium text-muted">
-          {t("subs.unsubscribed")}
-        </div>
-      )}
-      {left.map(row)}
+      {subscriptions.map(row)}
     </div>
   );
 }

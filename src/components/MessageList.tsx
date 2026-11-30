@@ -1,5 +1,5 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Archive, MailOpen, Mail, Paperclip, RefreshCw, Search, Star, Trash2, X } from "lucide-react";
+import { Archive, MailOpen, Mail, Paperclip, Search, Star, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, type Draft, type MessageSummary, type UnifiedView } from "@/lib/ipc";
@@ -34,7 +34,9 @@ function useViewTitle() {
     case "subscriptions":
       return {
         title: t("nav.subscriptions"),
-        sub: subscriptions.length ? t("subs.count", { count: subscriptions.length }) : null,
+        sub: subscriptions.length
+          ? t("subs.count", { active: subscriptions.filter((s) => s.active).length, count: subscriptions.length })
+          : null,
       };
     case "search":
       return { title: t("list.results"), sub: null };
@@ -244,17 +246,6 @@ export function MessageList() {
             <Spinner className="size-3.5" />
           </span>
         )}
-        <span className="flex-1" />
-        <IconButton
-          label={t("list.refresh")}
-          className="size-7"
-          onClick={() => {
-            const accountId = view.kind === "folder" ? folders.find((f) => f.id === view.folderId)?.accountId : undefined;
-            void api.syncNow(accountId);
-          }}
-        >
-          <RefreshCw size={14} />
-        </IconButton>
       </div>
 
       {view.kind === "subscriptions" ? (

@@ -53,7 +53,9 @@ describe("subscriptions view", () => {
     useMail.getState().setView({ kind: "subscriptions" });
     await vi.waitFor(() => expect(useMail.getState().subscriptions.length).toBeGreaterThan(0), { timeout: 3000 });
     const subs = useMail.getState().subscriptions;
-    expect(subs[subs.length - 1].unsubscribedAt).not.toBeNull();
+    // The quiet ones at the end, the unsubscribed one that still sends among the active.
+    expect(subs[subs.length - 1].active).toBe(false);
+    expect(subs.find((s) => s.unsubscribedAt != null)?.active).toBe(true);
     expect(subs.some((s) => s.sender.email === "deals@gewinn.example")).toBe(false);
 
     const key = subscriptionKey(subs[0]);

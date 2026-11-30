@@ -881,8 +881,11 @@ impl App {
     // Newsletters
 
     pub fn list_subscriptions(&self) -> Result<Vec<Subscription>> {
-        let since = crate::store::now() - 30 * 86_400;
-        self.core.db.with(|c| queries::list_subscriptions(c, since))
+        let now = crate::store::now();
+        let (recent, active) = (now - 30 * 86_400, now - 183 * 86_400);
+        self.core
+            .db
+            .with(|c| queries::list_subscriptions(c, recent, active))
     }
 
     /// Unsubscribes from the newsletter `message_id` came from, the best way its sender offers.
@@ -1298,6 +1301,7 @@ mod tests {
             last_date: 1,
             total: 2,
             recent: 1,
+            active: true,
             since_unsubscribed: 0,
             unsubscribe: UnsubscribeInfo {
                 method: UnsubscribeMethod::OneClick,

@@ -116,8 +116,7 @@
     "goneError": "The file no longer exists."
   },
   "subs": {
-    "count_one": "{{count}} sender",
-    "count_other": "{{count}} senders",
+    "count": "{{active}} of {{count}} active",
     "empty": "No newsletters found yet. redpanda recognizes them by the unsubscribe header they carry.",
     "select": "Select a sender",
     "total_one": "{{count}} email",
@@ -125,7 +124,6 @@
     "recent_one": "{{count}} in the last month",
     "recent_other": "{{count}} in the last month",
     "lastOn": "last on {{date}}",
-    "unsubscribed": "Unsubscribed",
     "unsubscribedOn": "Unsubscribed on {{date}}",
     "stillComing_one": "{{count}} more email arrived since. Some senders take a few days.",
     "stillComing_other": "{{count}} more emails arrived since. Some senders take a few days.",

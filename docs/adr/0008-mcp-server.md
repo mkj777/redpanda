@@ -17,8 +17,8 @@ Two ways were possible: a separate program Claude Code starts, using the same da
   - Only the `Host` names `127.0.0.1:<port>` and `localhost:<port>` are accepted, and requests with an `Origin` header are refused. Web pages in the user's browser therefore can't reach the server, also not through DNS rebinding.
 - The settings show the key (masked until asked) and can register redpanda with `claude mcp add --scope user --transport http`, or copy that command. Passwords and OAuth tokens never leave the backend.
 - Tools:
-  - Reading: `list_accounts` (with the addresses each account sends from), `list_folders`, `list_messages`, `search_messages`, `read_message`, `read_thread` and `get_attachment`.
-  - Writing: `create_draft` and `send_mail`.
+  - Reading: `list_accounts` (with the addresses each account sends from), `list_folders`, `list_messages`, `search_messages`, `read_message`, `read_thread`, `get_attachment`, `list_drafts` and `read_draft`.
+  - Writing: `create_draft`, `update_draft` (only the fields given change) and `send_mail`.
   - Marking, moving, archiving and deleting are left out on purpose.
 - Reading fetches bodies with `BODY.PEEK`, so nothing turns read. Text attachments up to 1 MB come back as text. Other files are written to `%TEMP%\redpanda\mcp` and the path is returned for Claude Code to open. Executable types are refused.
 - `send_mail` takes the sender address and resolves it to the account or alias. The existing check refuses anything else. A reply gets `In-Reply-To` and `References` from the original and is sent as written, without a quote.

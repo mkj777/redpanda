@@ -184,6 +184,8 @@ pub struct Subscription {
     pub total: i64,
     /// Mails in the last 30 days.
     pub recent: i64,
+    /// Sent something in the last six months. The others were most likely left already.
+    pub active: bool,
     /// Mails that arrived after unsubscribing.
     pub since_unsubscribed: i64,
     #[serde(flatten)]

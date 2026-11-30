@@ -116,8 +116,7 @@
     "goneError": "Die Datei gibt es nicht mehr."
   },
   "subs": {
-    "count_one": "{{count}} Absender",
-    "count_other": "{{count}} Absender",
+    "count": "{{active}} von {{count}} aktiv",
     "empty": "Noch keine Newsletter gefunden. redpanda erkennt sie an der Abmelde-Angabe in ihrem Header.",
     "select": "Wähle einen Absender aus",
     "total_one": "{{count}} E-Mail",
@@ -125,7 +124,6 @@
     "recent_one": "{{count}} im letzten Monat",
     "recent_other": "{{count}} im letzten Monat",
     "lastOn": "zuletzt am {{date}}",
-    "unsubscribed": "Abbestellt",
     "unsubscribedOn": "Abbestellt am {{date}}",
     "stillComing_one": "Seitdem kam noch {{count}} E-Mail. Manche Absender brauchen ein paar Tage.",
     "stillComing_other": "Seitdem kamen noch {{count}} E-Mails. Manche Absender brauchen ein paar Tage.",
