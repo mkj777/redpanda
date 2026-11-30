@@ -99,6 +99,7 @@
     "loading": "Nachricht wird geladen",
     "to": "an {{list}}",
     "cc": "cc {{list}}",
+    "hiddenDelivery": "weitergeleitet oder bcc an {{address}}",
     "remoteBlocked": "Externe Bilder sind zum Schutz deiner Privatsphäre blockiert.",
     "loadImages": "Bilder laden",
     "alwaysFrom": "Immer für {{sender}}",

@@ -1211,6 +1211,17 @@ pub fn get_body(c: &Connection, message_id: i64) -> Result<Option<BodyRow>> {
     .optional()?)
 }
 
+/// The start of the stored raw message, enough for its header.
+pub fn raw_head(c: &Connection, message_id: i64) -> Result<Option<Vec<u8>>> {
+    Ok(c.query_row(
+        "SELECT substr(raw, 1, 65536) FROM bodies WHERE message_id = ?1",
+        [message_id],
+        |r| r.get(0),
+    )
+    .optional()?
+    .flatten())
+}
+
 pub fn get_raw(c: &Connection, message_id: i64) -> Result<Option<Vec<u8>>> {
     Ok(c.query_row(
         "SELECT raw FROM bodies WHERE message_id = ?1",

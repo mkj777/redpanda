@@ -99,6 +99,7 @@
     "loading": "Loading message",
     "to": "to {{list}}",
     "cc": "cc {{list}}",
+    "hiddenDelivery": "forwarded or bcc to {{address}}",
     "remoteBlocked": "Remote images are blocked to protect your privacy.",
     "loadImages": "Load images",
     "alwaysFrom": "Always for {{sender}}",

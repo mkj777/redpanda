@@ -147,6 +147,7 @@ function add(
     threadCount: 1,
     cc: [],
     replyTo: [],
+    deliveredTo: account.email,
     messageId: `m${id}@example.org`,
     references: [],
     text,
@@ -371,6 +372,7 @@ function summary(m: MockMessage): MessageSummary {
   const {
     cc,
     replyTo,
+    deliveredTo,
     messageId,
     references,
     text,
@@ -382,7 +384,7 @@ function summary(m: MockMessage): MessageSummary {
     deleted,
     ...s
   } = m;
-  void [cc, replyTo, messageId, references, text, html, hasRemoteContent, remoteAllowed, attachments, unsubscribe, deleted];
+  void [cc, replyTo, deliveredTo, messageId, references, text, html, hasRemoteContent, remoteAllowed, attachments, unsubscribe, deleted];
   return s;
 }
 

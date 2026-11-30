@@ -116,6 +116,8 @@ export interface Download {
 export interface MessageDetail extends MessageSummary {
   cc: Address[];
   replyTo: Address[];
+  /** Where the receiving server delivered it, if its header says. */
+  deliveredTo: string | null;
   messageId: string | null;
   references: string[];
   text: string | null;

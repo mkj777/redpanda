@@ -144,7 +144,7 @@ pub fn from_header(header: &[u8]) -> Option<Unsubscribe> {
 }
 
 /// Unfolded header fields with lowercase names, in message order.
-fn header_fields(header: &[u8]) -> Vec<(String, String)> {
+pub(crate) fn header_fields(header: &[u8]) -> Vec<(String, String)> {
     let text = String::from_utf8_lossy(header);
     let mut out: Vec<(String, String)> = Vec::new();
     for line in text.lines() {

@@ -39,6 +39,7 @@ import {
   toggleSeen,
 } from "@/lib/actions";
 import { attachmentKey, fileDrag, onFile, savedFile, useDownloads } from "@/stores/downloads";
+import { hiddenDelivery } from "@/lib/reply";
 import { useMail } from "@/stores/mail";
 import { useLook, useSettings } from "@/stores/settings";
 import { HtmlBody, TextBody, useTheme } from "./MessageBody";
@@ -186,6 +187,7 @@ export function MessageView({
   onReady?: (id: number) => void;
 }) {
   const { t, i18n } = useTranslation();
+  const accounts = useMail((s) => s.accounts);
   const revision = useMail((s) => s.revision);
   const [msg, setMsg] = useState<MessageDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -225,6 +227,7 @@ export function MessageView({
 
   const recipients = msg?.to.map((a) => a.email).join(", ") ?? "";
   const ccRecipients = msg?.cc.map((a) => a.email).join(", ") ?? "";
+  const hidden = msg && hiddenDelivery(msg, accounts);
 
   return (
     <div className="relative">
@@ -254,6 +257,9 @@ export function MessageView({
                 <div className="selectable truncate text-xs text-muted" title={ccRecipients}>
                   {t("reader.cc", { list: ccRecipients })}
                 </div>
+              )}
+              {hidden && (
+                <div className="selectable truncate text-xs text-muted">{t("reader.hiddenDelivery", { address: hidden })}</div>
               )}
             </div>
             <span className="shrink-0 pt-0.5 text-xs text-muted">{fullDate(msg.date, i18n.language)}</span>

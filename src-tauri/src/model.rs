@@ -149,6 +149,8 @@ pub struct MessageDetail {
     pub summary: MessageSummary,
     pub cc: Vec<Address>,
     pub reply_to: Vec<Address>,
+    /// Where the receiving server delivered it, see `mime::parse::delivered_to`.
+    pub delivered_to: Option<String>,
     pub message_id: Option<String>,
     pub references: Vec<String>,
     pub text: Option<String>,

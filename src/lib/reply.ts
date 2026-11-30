@@ -58,6 +58,17 @@ export function ownAddresses(accounts: Account[]) {
 }
 
 /**
+ * The delivery address of a mail that names none of the user's addresses in To or Cc and is not
+ * their own: they got it by Bcc, a forward or a list. Null otherwise, or if no header says where
+ * it was delivered.
+ */
+export function hiddenDelivery(msg: MessageDetail, accounts: Account[]) {
+  const own = ownAddresses(accounts);
+  const named = [...(msg.from ? [msg.from] : []), ...msg.to, ...msg.cc];
+  return named.some((a) => own.some((e) => sameEmail(a.email, e))) ? null : msg.deliveredTo;
+}
+
+/**
  * The alias to answer from, like Gmail: the one the message went to, or the one it was sent
  * from. Undefined for the account's own address.
  */

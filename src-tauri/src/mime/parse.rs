@@ -268,6 +268,24 @@ fn addresses(a: Option<&mail_parser::Address>) -> Vec<Address> {
         .collect()
 }
 
+/// The address the mail was delivered to, as the receiving server noted it: the topmost
+/// `Delivered-To`, or `Original-Recipient` (iCloud). Takes the start of a raw message.
+pub fn delivered_to(raw: &[u8]) -> Option<String> {
+    let fields = unsubscribe::header_fields(raw);
+    ["delivered-to", "original-recipient"].iter().find_map(|wanted| {
+        fields
+            .iter()
+            .filter(|(name, _)| name == wanted)
+            .find_map(|(_, value)| {
+                // `rfc822;a@b.example`, `<a@b.example>` or `GMX delivery to a@b.example`.
+                value
+                    .split(|c: char| c.is_whitespace() || matches!(c, ';' | '<' | '>'))
+                    .rfind(|part| part.contains('@'))
+                    .map(str::to_string)
+            })
+    })
+}
+
 /// The conversation a message belongs to: the root of its `References` chain, falling back to
 /// `In-Reply-To` and then its own `Message-ID`.
 pub fn thread_key(
@@ -650,6 +668,19 @@ References: <m1@example.org> <m2@example.org>\r\n\
 Date: Tue, 3 Mar 2026 10:42:00 +0100\r\n\
 Content-Type: text/plain; charset=utf-8\r\n\
 \r\n";
+
+    #[test]
+    fn delivered_to_takes_the_topmost_delivery_address() {
+        let raw =
+            b"delivered-to: last@example.com\r\nReceived: by mx\r\nDelivered-To: first@example.com\r\n\r\n";
+        assert_eq!(delivered_to(raw).as_deref(), Some("last@example.com"));
+        let folded = b"Delivered-To:\r\n <folded+tag@example.com>\r\n\r\n";
+        assert_eq!(delivered_to(folded).as_deref(), Some("folded+tag@example.com"));
+        let icloud = b"Original-Recipient: rfc822;me@icloud.com\r\n\r\n";
+        assert_eq!(delivered_to(icloud).as_deref(), Some("me@icloud.com"));
+        let none = b"To: a@example.com\r\n\r\nDelivered-To: in-the-body@example.com\r\n";
+        assert_eq!(delivered_to(none), None);
+    }
 
     #[test]
     fn previews_drop_markup_left_in_plain_text() {

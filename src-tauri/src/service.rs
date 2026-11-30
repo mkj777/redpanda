@@ -561,6 +561,11 @@ impl App {
             Some(a) => self.core.db.with(|c| queries::is_remote_allowed(c, &a.email))?,
             None => false,
         };
+        let delivered_to = self
+            .core
+            .db
+            .with(|c| queries::raw_head(c, id))?
+            .and_then(|head| mime::parse::delivered_to(&head));
         let unsubscribe = self
             .core
             .db
@@ -571,6 +576,7 @@ impl App {
             summary,
             cc: extras.cc,
             reply_to: extras.reply_to,
+            delivered_to,
             message_id: extras.message_id,
             references: extras.references,
             text: body.text,

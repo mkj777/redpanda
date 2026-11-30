@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Account, MessageDetail } from "./ipc";
-import { buildReply, forwardSubject, replySubject } from "./reply";
+import { buildReply, forwardSubject, hiddenDelivery, replySubject } from "./reply";
 
 const account: Account = {
   id: "a1",
@@ -39,6 +39,7 @@ function message(over: Partial<MessageDetail> = {}): MessageDetail {
     to: [{ name: "Me", email: "me@example.com" }, { name: null, email: "bob@example.org" }],
     cc: [{ name: null, email: "carol@example.org" }, { name: null, email: "ME@example.com" }],
     replyTo: [],
+    deliveredTo: null,
     subject: "Quarterly report",
     date: 1772530920,
     seen: true,
@@ -60,6 +61,26 @@ function message(over: Partial<MessageDetail> = {}): MessageDetail {
 }
 
 const date = () => "3 Mar 2026";
+
+describe("hidden delivery", () => {
+  const other = [{ name: null, email: "bob@example.org" }];
+  const aliased = { ...account, aliases: [{ name: null, email: "alias@example.net" }] };
+  const bcc = message({ to: other, cc: [], deliveredTo: "alias@example.net" });
+
+  it("names the delivery address when no own address is in To or Cc", () => {
+    expect(hiddenDelivery(bcc, [aliased])).toBe("alias@example.net");
+  });
+
+  it("stays quiet when any own address is named, whatever it was delivered to", () => {
+    for (const named of [{ to: [{ name: null, email: "ME@example.com" }] }, { cc: [{ name: null, email: "alias@example.net" }] }])
+      expect(hiddenDelivery({ ...bcc, ...named }, [aliased])).toBeNull();
+  });
+
+  it("stays quiet for own mail and without a delivery header", () => {
+    expect(hiddenDelivery({ ...bcc, from: { name: null, email: "me@example.com" } }, [aliased])).toBeNull();
+    expect(hiddenDelivery({ ...bcc, deliveredTo: null }, [aliased])).toBeNull();
+  });
+});
 
 describe("subjects", () => {
   it("does not stack prefixes", () => {
