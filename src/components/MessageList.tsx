@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { api, type Draft, type MessageSummary, type UnifiedView } from "@/lib/ipc";
 import { cn, displayName, listDate } from "@/lib/format";
 import { archive, remove, toggleSeen } from "@/lib/actions";
+import { keepScroll, keptScroll, useKeptScroll, viewKey } from "@/lib/scrollMemory";
 import { useMail } from "@/stores/mail";
 import { useUi } from "@/stores/ui";
 import { MessageContextMenu } from "./MessageMenu";
@@ -83,7 +84,6 @@ function MessageRow({
           <span className={cn("min-w-0 flex-1 truncate text-[13px]", m.seen ? "text-fg/80" : "font-semibold text-fg")}>
             {who}
           </span>
-          {m.threadCount > 1 && <span className="text-xs tabular-nums text-muted">{m.threadCount}</span>}
           {m.hasAttachments && <Paperclip size={13} className="shrink-0 text-muted" />}
           {m.flagged && <Star size={13} className="shrink-0 fill-accent text-accent" />}
           <span className="shrink-0 text-xs tabular-nums text-muted group-hover:invisible">
@@ -117,9 +117,10 @@ function DraftList() {
   const { t, i18n } = useTranslation();
   const drafts = useMail((s) => s.drafts);
   const openComposer = useUi((s) => s.openComposer);
+  const scroll = useKeptScroll(useMail((s) => s.view));
   if (!drafts.length) return <Empty text={t("list.draftsEmpty")} />;
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto">
+    <div {...scroll} className="min-h-0 flex-1 overflow-y-auto">
       {drafts.map((d: Draft) => (
         <div
           key={d.id ?? 0}
@@ -155,42 +156,18 @@ function Empty({ text }: { text: string }) {
   return <div className="flex flex-1 items-center justify-center p-8 text-center text-sm text-muted">{text}</div>;
 }
 
-export function MessageList() {
+/** The rows of one view, virtualized. */
+function MessageRows({ title, showAccount, showRecipient }: { title: string; showAccount: boolean; showRecipient: boolean }) {
   const { t } = useTranslation();
-  const {
-    view,
-    messages,
-    hasMore,
-    serverHasOlder,
-    loading,
-    loadingOlder,
-    searchingServer,
-    selectedId,
-    select,
-    loadMore,
-    search,
-    accounts,
-    folders,
-  } = useMail();
-  const waitingForServer = view.kind === "search" && searchingServer;
-  const [query, setQuery] = useState(view.kind === "search" ? view.query : "");
+  const { view, messages, hasMore, serverHasOlder, loading, loadingOlder, selectedId, select, loadMore } = useMail();
   const parentRef = useRef<HTMLDivElement>(null);
-  const { title, sub } = useViewTitle();
-
-  useEffect(() => {
-    if (view.kind !== "search") setQuery("");
-  }, [view]);
-
-  useEffect(() => {
-    const id = setTimeout(() => search(query), 200);
-    return () => clearTimeout(id);
-  }, [query, search]);
 
   const virtualizer = useVirtualizer({
     count: messages.length,
     getScrollElement: () => parentRef.current,
     estimateSize: () => ROW,
     overscan: 8,
+    initialOffset: () => keptScroll(view)?.top ?? 0,
   });
 
   const items = virtualizer.getVirtualItems();
@@ -204,6 +181,59 @@ export function MessageList() {
   useEffect(() => {
     if (selectedIndex >= 0) virtualizer.scrollToIndex(selectedIndex, { align: "auto" });
   }, [selectedIndex, virtualizer]);
+
+  return (
+    <div
+      ref={parentRef}
+      onScroll={(e) => keepScroll(view, e.currentTarget.scrollTop, messages.length)}
+      role="listbox"
+      aria-label={title}
+      className="min-h-0 flex-1 overflow-y-auto"
+    >
+      <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
+        {items.map((row) => {
+          const m = messages[row.index];
+          return (
+            <div
+              key={m.id}
+              style={{ position: "absolute", top: 0, left: 0, right: 0, height: ROW, transform: `translateY(${row.start}px)` }}
+            >
+              <MessageRow
+                m={m}
+                selected={m.id === selectedId}
+                showAccount={showAccount}
+                showRecipient={showRecipient}
+                onSelect={() => select(m.id)}
+              />
+            </div>
+          );
+        })}
+      </div>
+      {loadingOlder && (
+        <div className="flex items-center justify-center gap-2 py-3 text-xs text-muted">
+          <Spinner className="size-3" />
+          {t("list.loadingOlder")}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function MessageList() {
+  const { t } = useTranslation();
+  const { view, messages, loading, searchingServer, search, accounts, folders } = useMail();
+  const waitingForServer = view.kind === "search" && searchingServer;
+  const [query, setQuery] = useState(view.kind === "search" ? view.query : "");
+  const { title, sub } = useViewTitle();
+
+  useEffect(() => {
+    if (view.kind !== "search") setQuery("");
+  }, [view]);
+
+  useEffect(() => {
+    const id = setTimeout(() => search(query), 200);
+    return () => clearTimeout(id);
+  }, [query, search]);
 
   const multiAccount = accounts.length > 1 && view.kind !== "folder";
   const folderRole = view.kind === "folder" ? folders.find((f) => f.id === view.folderId)?.role : undefined;
@@ -259,33 +289,8 @@ export function MessageList() {
       ) : !messages.length ? (
         <Empty text={view.kind === "search" ? t("list.emptySearch", { query: view.query }) : t("list.empty")} />
       ) : (
-        <div ref={parentRef} role="listbox" aria-label={title} className="min-h-0 flex-1 overflow-y-auto">
-          <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
-            {items.map((row) => {
-              const m = messages[row.index];
-              return (
-                <div
-                  key={m.id}
-                  style={{ position: "absolute", top: 0, left: 0, right: 0, height: ROW, transform: `translateY(${row.start}px)` }}
-                >
-                  <MessageRow
-                    m={m}
-                    selected={m.id === selectedId}
-                    showAccount={multiAccount}
-                    showRecipient={showRecipient}
-                    onSelect={() => select(m.id)}
-                  />
-                </div>
-              );
-            })}
-          </div>
-          {loadingOlder && (
-            <div className="flex items-center justify-center gap-2 py-3 text-xs text-muted">
-              <Spinner className="size-3" />
-              {t("list.loadingOlder")}
-            </div>
-          )}
-        </div>
+        // One list per view: each has its own scroll position.
+        <MessageRows key={viewKey(view)} title={title} showAccount={multiAccount} showRecipient={showRecipient} />
       )}
     </section>
   );

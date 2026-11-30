@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import { api, type MessageSummary, type Subscription } from "@/lib/ipc";
 import { cn, displayName, listDate } from "@/lib/format";
 import { reportError } from "@/lib/actions";
+import { useKeptScroll } from "@/lib/scrollMemory";
 import { subscriptionKey, useMail } from "@/stores/mail";
 import { useUi } from "@/stores/ui";
 import { MessageView } from "./ReadingPane";
@@ -78,6 +79,7 @@ function SubscriptionRow({ s, selected, showAccount }: { s: Subscription; select
 /** Newsletter senders for the middle column: the busiest first, the quiet ones greyed at the end. */
 export function SubscriptionList() {
   const { t } = useTranslation();
+  const scroll = useKeptScroll(useMail((s) => s.view));
   const { subscriptions, selectedSub, loading, multiAccount } = useMail(
     useShallow((s) => ({
       subscriptions: s.subscriptions,
@@ -102,7 +104,7 @@ export function SubscriptionList() {
   };
   // The list comes sorted, the active ones first.
   return (
-    <div role="listbox" aria-label={t("nav.subscriptions")} className="min-h-0 flex-1 overflow-y-auto">
+    <div {...scroll} role="listbox" aria-label={t("nav.subscriptions")} className="min-h-0 flex-1 overflow-y-auto">
       {subscriptions.map(row)}
     </div>
   );

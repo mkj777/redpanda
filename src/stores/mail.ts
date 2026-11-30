@@ -10,6 +10,7 @@ import {
   type UnifiedCounts,
   type View,
 } from "@/lib/ipc";
+import { keptScroll } from "@/lib/scrollMemory";
 import { useSettings } from "./settings";
 
 const PAGE = 100;
@@ -117,7 +118,8 @@ export const useMail = create<MailState>()((set, get) => ({
       return;
     }
     const threads = useSettings.getState().threads && view.kind !== "search";
-    const limit = Math.max(PAGE, messages.length);
+    // Coming back to a view, load as many rows as were there, to scroll as far down again.
+    const limit = Math.max(PAGE, messages.length || (keptScroll(view)?.rows ?? 0));
     const page = await api.listMessages(view, 0, limit, threads);
     if (token !== listToken) return;
     const { selectedId } = get();
