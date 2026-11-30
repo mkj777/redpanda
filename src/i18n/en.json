@@ -98,6 +98,7 @@
     "empty": "No message selected",
     "loading": "Loading message",
     "to": "to {{list}}",
+    "cc": "cc {{list}}",
     "remoteBlocked": "Remote images are blocked to protect your privacy.",
     "loadImages": "Load images",
     "alwaysFrom": "Always for {{sender}}",

@@ -223,7 +223,8 @@ export function MessageView({
 
   if (error) return <div className="py-6 text-sm text-danger">{error}</div>;
 
-  const recipients = msg ? [...msg.to, ...msg.cc].map((a) => a.email).join(", ") : "";
+  const recipients = msg?.to.map((a) => a.email).join(", ") ?? "";
+  const ccRecipients = msg?.cc.map((a) => a.email).join(", ") ?? "";
 
   return (
     <div className="relative">
@@ -249,6 +250,11 @@ export function MessageView({
               <div className="selectable truncate text-xs text-muted" title={recipients}>
                 {t("reader.to", { list: recipients || t("list.noRecipient") })}
               </div>
+              {ccRecipients && (
+                <div className="selectable truncate text-xs text-muted" title={ccRecipients}>
+                  {t("reader.cc", { list: ccRecipients })}
+                </div>
+              )}
             </div>
             <span className="shrink-0 pt-0.5 text-xs text-muted">{fullDate(msg.date, i18n.language)}</span>
             {!isLast && (

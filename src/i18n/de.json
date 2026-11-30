@@ -98,6 +98,7 @@
     "empty": "Keine Nachricht ausgewählt",
     "loading": "Nachricht wird geladen",
     "to": "an {{list}}",
+    "cc": "cc {{list}}",
     "remoteBlocked": "Externe Bilder sind zum Schutz deiner Privatsphäre blockiert.",
     "loadImages": "Bilder laden",
     "alwaysFrom": "Immer für {{sender}}",
