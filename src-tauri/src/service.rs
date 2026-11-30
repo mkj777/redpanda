@@ -129,6 +129,58 @@ impl App {
         }
     }
 
+    /// Builds the previews in the list again when [`crate::mime::parse::clean_preview`] changed
+    /// since, from the text when it is loaded. In small batches, so the app keeps responding.
+    pub fn refresh_previews(&self) -> Result<()> {
+        let db = &self.core.db;
+        if db
+            .with(|c| queries::get_setting(c, SETTING_PREVIEW_VERSION))?
+            .as_deref()
+            == Some(PREVIEW_VERSION)
+        {
+            return Ok(());
+        }
+        let mut after = 0;
+        loop {
+            let batch = db.with(|c| queries::preview_sources(c, after, 500))?;
+            let Some(last) = batch.last() else { break };
+            after = last.0;
+            db.with(|c| {
+                let tx = c.transaction()?;
+                for (id, preview, text) in &batch {
+                    let fresh = mime::parse::clean_preview(text.as_deref().unwrap_or(preview));
+                    if fresh != *preview {
+                        queries::set_preview(&tx, *id, &fresh)?;
+                    }
+                }
+                tx.commit()?;
+                Ok(())
+            })?;
+        }
+        db.with(|c| queries::set_setting(c, SETTING_PREVIEW_VERSION, PREVIEW_VERSION))?;
+        self.core.mail_changed("", None);
+        Ok(())
+    }
+
+    /// Notes that the update to `version` is being installed, so the start after it shows the
+    /// window even though the installer passes on `--autostart`.
+    pub fn note_update_install(&self, version: &str) -> Result<()> {
+        self.core
+            .db
+            .with(|c| queries::set_setting(c, SETTING_INSTALLING_UPDATE, version))
+    }
+
+    /// Whether this start follows an update to `version`. Answers once.
+    pub fn started_after_update(&self, version: &str) -> Result<bool> {
+        self.core.db.with(|c| {
+            let noted = queries::get_setting(c, SETTING_INSTALLING_UPDATE)?;
+            if noted.is_some() {
+                queries::set_setting(c, SETTING_INSTALLING_UPDATE, "")?;
+            }
+            Ok(noted.as_deref() == Some(version))
+        })
+    }
+
     /// Cleans the stored HTML of loaded mails again when the sanitizer rules changed since.
     pub fn refresh_stored_html(&self) -> Result<()> {
         let db = &self.core.db;
@@ -1221,6 +1273,10 @@ const SETTING_ASK_DEFAULT_MAIL: &str = "ask_default_mail";
 const SETTING_HTML_VERSION: &str = "html_version";
 /// Raise when the sanitizer changes its output, so stored bodies get cleaned again.
 const HTML_VERSION: &str = "2";
+const SETTING_PREVIEW_VERSION: &str = "preview_version";
+/// Raise when `clean_preview` changes its output, so stored previews are built again.
+const PREVIEW_VERSION: &str = "1";
+const SETTING_INSTALLING_UPDATE: &str = "installing_update";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

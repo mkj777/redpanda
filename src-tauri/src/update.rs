@@ -112,6 +112,12 @@ pub async fn install(app: &AppHandle) -> Result<()> {
     if let Err(e) = app.save_window_state(crate::window_state_flags()) {
         tracing::warn!("could not save the window state: {e}");
     }
+    if let Err(e) = app
+        .state::<std::sync::Arc<crate::service::App>>()
+        .note_update_install(&update.version)
+    {
+        tracing::warn!("could not note the update: {e}");
+    }
     update
         .install(bytes)
         .map_err(|e| AppError::Other(e.to_string()))?;

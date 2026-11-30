@@ -238,7 +238,7 @@
     "tab": {
       "accounts": "Konten",
       "general": "Allgemein",
-      "claude": "Claude Code",
+      "claude": "Claude-Zugriff",
       "shortcuts": "Tastenkürzel"
     },
     "displayName": "Anzeigename",
@@ -294,7 +294,66 @@
     "rotated": "Neuer Schlüssel. Trage redpanda in Claude Code neu ein.",
     "copied": "In die Zwischenablage kopiert",
     "port": "Port",
-    "safety": "Claude Code fragt vor jedem Senden nach. Erlaube send_mail nicht dauerhaft, dann siehst du jede E-Mail, bevor sie rausgeht."
+    "safety": "Claude Code fragt vor jedem Senden nach. Erlaube send_mail nicht dauerhaft, dann siehst du jede E-Mail, bevor sie rausgeht.",
+    "toolsButton": "Was Claude darf",
+    "toolsTitle": "Was Claude darf",
+    "toolsIntro": "Solange der Zugriff an ist, nutzen Claude Code und Claude Desktop redpanda über diese Werkzeuge.",
+    "toolsNote": "Löschen, Verschieben, Archivieren und als gelesen oder markiert setzen kann Claude nicht.",
+    "access": {
+      "read": "Nur lesen",
+      "drafts": "Schreibt Entwürfe",
+      "send": "Sendet E-Mails"
+    },
+    "tools": {
+      "list_accounts": {
+        "title": "Konten auflisten",
+        "text": "Deine Konten und die Adressen, von denen sie senden können."
+      },
+      "list_folders": {
+        "title": "Ordner auflisten",
+        "text": "Ordner und Labels mit ungelesenen und allen E-Mails."
+      },
+      "list_messages": {
+        "title": "E-Mails auflisten",
+        "text": "Die neuesten E-Mails eines Ordners oder aller Posteingänge."
+      },
+      "search_messages": {
+        "title": "E-Mails suchen",
+        "text": "Sucht in Betreff, Absendern, Empfängern, Text und Anhangnamen aller Konten, auch auf den Mailservern."
+      },
+      "read_message": {
+        "title": "E-Mail lesen",
+        "text": "Eine E-Mail mit Text und Liste der Anhänge. Sie bleibt ungelesen."
+      },
+      "read_thread": {
+        "title": "Konversation lesen",
+        "text": "Alle E-Mails einer Konversation."
+      },
+      "get_attachment": {
+        "title": "Anhang holen",
+        "text": "Textdateien kommen als Text, andere Dateien landen in einem temporären Ordner. Programmdateien werden verweigert."
+      },
+      "list_drafts": {
+        "title": "Entwürfe auflisten",
+        "text": "Deine Entwürfe, auch die, die du selbst angefangen hast."
+      },
+      "read_draft": {
+        "title": "Entwurf lesen",
+        "text": "Ein Entwurf mit Empfängern, Text und angehängten Dateien."
+      },
+      "create_draft": {
+        "title": "Entwurf anlegen",
+        "text": "Speichert einen Entwurf in redpanda, den du prüfst und sendest."
+      },
+      "update_draft": {
+        "title": "Entwurf ändern",
+        "text": "Ändert nur, was Claude angibt. Hast du den Entwurf in redpanda offen, gilt deine nächste Eingabe dort."
+      },
+      "send_mail": {
+        "title": "E-Mail senden",
+        "text": "Sendet sofort von einer deiner Adressen. Claude fragt vorher, solange du send_mail nicht dauerhaft erlaubst."
+      }
+    }
   },
   "update": {
     "version": "redpanda {{version}}",

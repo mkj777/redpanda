@@ -655,6 +655,37 @@ pub fn set_answered(c: &Connection, id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Messages after `after_id` with their preview and, when loaded, the start of their text.
+pub fn preview_sources(
+    c: &Connection,
+    after_id: i64,
+    limit: u32,
+) -> Result<Vec<(i64, String, Option<String>)>> {
+    let mut stmt = c.prepare(
+        "SELECT m.id, m.preview, substr(b.text, 1, 4000) FROM messages m \
+         LEFT JOIN bodies b ON b.message_id = m.id \
+         WHERE m.id > ?1 ORDER BY m.id LIMIT ?2",
+    )?;
+    let rows = stmt
+        .query_map(params![after_id, limit], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+pub fn set_preview(c: &Connection, id: i64, preview: &str) -> Result<()> {
+    c.execute(
+        "UPDATE messages SET preview = ?2 WHERE id = ?1",
+        params![id, preview],
+    )?;
+    c.execute(
+        "UPDATE messages_fts SET preview = ?2 WHERE rowid = ?1",
+        params![id, preview],
+    )?;
+    Ok(())
+}
+
 pub fn set_preview_if_empty(c: &Connection, id: i64, preview: &str) -> Result<()> {
     c.execute(
         "UPDATE messages SET preview = ?2 WHERE id = ?1 AND preview = ''",
@@ -1922,6 +1953,22 @@ mod tests {
                 false,
             )?;
             assert!(gone.items.is_empty());
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn previews_can_be_rebuilt() {
+        let (db, inbox, _) = setup();
+        db.with(|c| {
+            upsert_message(c, &msg("a1", inbox, 1, "p1", "p1", 10), false)?;
+            let id = list_messages(c, &View::Folder { folder_id: inbox }, 0, 10, false)?.items[0].id;
+            let rows = preview_sources(c, 0, 10)?;
+            assert_eq!(rows, vec![(id, "Quarterly report attached".to_string(), None)]);
+            set_preview(c, id, "Report")?;
+            assert_eq!(get_summary(c, id)?.preview, "Report");
+            assert!(preview_sources(c, id, 10)?.is_empty());
             Ok(())
         })
         .unwrap();

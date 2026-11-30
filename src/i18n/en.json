@@ -238,7 +238,7 @@
     "tab": {
       "accounts": "Accounts",
       "general": "General",
-      "claude": "Claude Code",
+      "claude": "Claude Access",
       "shortcuts": "Shortcuts"
     },
     "displayName": "Display name",
@@ -294,7 +294,66 @@
     "rotated": "New key. Add redpanda to Claude Code again.",
     "copied": "Copied to the clipboard",
     "port": "Port",
-    "safety": "Claude Code asks before every send. Don't allow send_mail permanently, so you see every email before it goes out."
+    "safety": "Claude Code asks before every send. Don't allow send_mail permanently, so you see every email before it goes out.",
+    "toolsButton": "What Claude can do",
+    "toolsTitle": "What Claude can do",
+    "toolsIntro": "While access is on, Claude Code and Claude Desktop reach redpanda through these tools.",
+    "toolsNote": "Claude can't delete, move or archive mail, and can't mark it as read or starred.",
+    "access": {
+      "read": "Read only",
+      "drafts": "Writes drafts",
+      "send": "Sends email"
+    },
+    "tools": {
+      "list_accounts": {
+        "title": "List accounts",
+        "text": "Your accounts and the addresses each one can send from."
+      },
+      "list_folders": {
+        "title": "List folders",
+        "text": "Folders and labels with their unread and total counts."
+      },
+      "list_messages": {
+        "title": "List mail",
+        "text": "The newest mail of a folder or of all inboxes."
+      },
+      "search_messages": {
+        "title": "Search mail",
+        "text": "Searches subjects, senders, recipients, text and attachment names in all accounts, also on the mail servers."
+      },
+      "read_message": {
+        "title": "Read mail",
+        "text": "A mail with its text and list of attachments. It stays unread."
+      },
+      "read_thread": {
+        "title": "Read conversation",
+        "text": "All mails of a conversation."
+      },
+      "get_attachment": {
+        "title": "Get attachment",
+        "text": "Text files come back as text, other files are saved to a temporary folder. Program files are refused."
+      },
+      "list_drafts": {
+        "title": "List drafts",
+        "text": "Your drafts, also the ones you started yourself."
+      },
+      "read_draft": {
+        "title": "Read draft",
+        "text": "A draft with its recipients, text and attached files."
+      },
+      "create_draft": {
+        "title": "Create draft",
+        "text": "Saves a draft in redpanda for you to check and send."
+      },
+      "update_draft": {
+        "title": "Change draft",
+        "text": "Changes only what Claude names. If you have the draft open in redpanda, your next edit there wins."
+      },
+      "send_mail": {
+        "title": "Send email",
+        "text": "Sends right away from one of your addresses. Claude asks first as long as you don't allow send_mail for good."
+      }
+    }
   },
   "update": {
     "version": "redpanda {{version}}",

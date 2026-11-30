@@ -591,6 +591,20 @@ mod tests {
     }
 
     #[test]
+    fn settings_list_every_tool() {
+        let listed = include_str!("../../../src/components/ClaudeTools.tsx");
+        let tools = MailTools::tool_router().list_all();
+        for tool in &tools {
+            assert!(
+                listed.contains(&format!("name: \"{}\"", tool.name)),
+                "{} is missing in ClaudeTools.tsx",
+                tool.name
+            );
+        }
+        assert_eq!(listed.matches("{ name: \"").count(), tools.len());
+    }
+
+    #[test]
     fn subjects_do_not_stack_prefixes() {
         assert_eq!(prefixed_subject("Re:", "Re: AW: Hi"), "Re: Hi");
         assert_eq!(prefixed_subject("Re:", "Re[2]: Hi"), "Re: Hi");

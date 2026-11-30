@@ -72,7 +72,9 @@ fn is_inline(part: &mail_parser::MessagePart) -> bool {
         && part.content_id().is_some()
 }
 
-/// Collapses whitespace, drops quoted lines and cuts the preview to a fixed length.
+/// Collapses whitespace, drops quoted lines and cuts the preview to a fixed length. Also drops
+/// what newsletters leave in their plain text: HTML entities, invisible padding, style sheets
+/// and lines of `*****` or `-----`.
 pub fn clean_preview(s: &str) -> String {
     let joined = s
         .lines()
@@ -80,12 +82,159 @@ pub fn clean_preview(s: &str) -> String {
         .filter(|l| !l.starts_with('>'))
         .collect::<Vec<_>>()
         .join(" ");
-    let collapsed = joined.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text: String = strip_css(&decode_entities(&joined))
+        .chars()
+        .filter(|c| !is_invisible(*c))
+        .collect();
+    let collapsed = text
+        .split_whitespace()
+        .filter_map(drop_rules)
+        .collect::<Vec<_>>()
+        .join(" ");
     let mut out: String = collapsed.chars().take(PREVIEW_CHARS).collect();
     if collapsed.chars().count() > PREVIEW_CHARS {
         out.push('\u{2026}');
     }
     out
+}
+
+/// Characters that take no room, used to pad the preview line of newsletters.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}' | '\u{034F}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}'
+    )
+}
+
+/// Decodes `&amp;`, `&#8203;` and the like. Unknown named entities are dropped.
+fn decode_entities(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let end = rest[1..]
+            .char_indices()
+            .take(32)
+            .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '#'))
+            .filter(|(_, c)| *c == ';')
+            .map(|(i, _)| i + 1);
+        let Some(end) = end.filter(|e| *e > 1) else {
+            out.push('&');
+            rest = &rest[1..];
+            continue;
+        };
+        let name = &rest[1..end];
+        if let Some(num) = name.strip_prefix('#') {
+            let code = match num.strip_prefix(['x', 'X']) {
+                Some(hex) => u32::from_str_radix(hex, 16).ok(),
+                None => num.parse().ok(),
+            };
+            out.extend(code.and_then(char::from_u32));
+        } else {
+            out.push_str(named_entity(name));
+        }
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn named_entity(name: &str) -> &'static str {
+    match name {
+        "amp" | "AMP" => "&",
+        "lt" | "LT" => "<",
+        "gt" | "GT" => ">",
+        "quot" | "QUOT" => "\"",
+        "apos" => "'",
+        "nbsp" | "ensp" | "emsp" | "thinsp" => " ",
+        "hellip" => "\u{2026}",
+        "ndash" => "\u{2013}",
+        "mdash" => "\u{2014}",
+        "lsquo" => "\u{2018}",
+        "rsquo" => "\u{2019}",
+        "sbquo" => "\u{201A}",
+        "ldquo" => "\u{201C}",
+        "rdquo" => "\u{201D}",
+        "bdquo" => "\u{201E}",
+        "laquo" => "\u{AB}",
+        "raquo" => "\u{BB}",
+        "bull" | "middot" => "\u{2022}",
+        "euro" => "\u{20AC}",
+        "pound" => "\u{A3}",
+        "copy" => "\u{A9}",
+        "reg" => "\u{AE}",
+        "trade" => "\u{2122}",
+        "deg" => "\u{B0}",
+        "auml" => "\u{E4}",
+        "ouml" => "\u{F6}",
+        "uuml" => "\u{FC}",
+        "Auml" => "\u{C4}",
+        "Ouml" => "\u{D6}",
+        "Uuml" => "\u{DC}",
+        "szlig" => "\u{DF}",
+        "eacute" => "\u{E9}",
+        "egrave" => "\u{E8}",
+        "agrave" => "\u{E0}",
+        "ccedil" => "\u{E7}",
+        // `&zwnj;`, `&shy;` and everything else a preview has no use for.
+        _ => "",
+    }
+}
+
+/// Drops style rules and comments some senders put into their plain text. Text before a rule is
+/// its selector, so it goes too; a rule cut off at the end takes the rest with it.
+fn strip_css(s: &str) -> String {
+    let mut text = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(at) = rest.find("/*") {
+        text.push_str(&rest[..at]);
+        rest = rest[at + 2..].split_once("*/").map_or("", |(_, after)| after);
+    }
+    text.push_str(rest);
+    let bytes = text.as_bytes();
+    let (mut depth, mut open, mut cut) = (0usize, 0usize, None);
+    for (i, b) in bytes.iter().enumerate() {
+        match b {
+            b'{' => {
+                if depth == 0 {
+                    open = i;
+                }
+                depth += 1;
+            }
+            b'}' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 && text[open..i].contains(':') {
+                    cut = Some(i + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    if depth > 0 && text[open..].contains(':') {
+        return String::new();
+    }
+    match cut {
+        Some(end) => text[end..].to_string(),
+        None => text,
+    }
+}
+
+/// Drops runs like `*****`, `-----` or `=====` that plain text uses as lines.
+fn drop_rules(word: &str) -> Option<String> {
+    const RULES: &str = "*-=_~#+^|";
+    let mut out = String::with_capacity(word.len());
+    let chars: Vec<char> = word.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let run = chars[i..].iter().take_while(|x| **x == c).count();
+        if !(RULES.contains(c) && run >= 3) {
+            out.extend(&chars[i..i + run]);
+        }
+        i += run;
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 fn ids(v: &HeaderValue) -> Vec<String> {
@@ -377,6 +526,35 @@ References: <m1@example.org> <m2@example.org>\r\n\
 Date: Tue, 3 Mar 2026 10:42:00 +0100\r\n\
 Content-Type: text/plain; charset=utf-8\r\n\
 \r\n";
+
+    #[test]
+    fn previews_drop_markup_left_in_plain_text() {
+        assert_eq!(
+            clean_preview("Scalable Capital &zwnj; &zwnj;&nbsp;&zwnj; Ihre Einzahlung"),
+            "Scalable Capital Ihre Einzahlung"
+        );
+        assert_eq!(
+            clean_preview("Glückwunsch zu 700&nbsp;Klicks in 28&nbsp;Tagen! Tom &amp; Jerry &#8364;5 &#x41;"),
+            "Glückwunsch zu 700 Klicks in 28 Tagen! Tom & Jerry \u{20AC}5 A"
+        );
+        assert_eq!(
+            clean_preview("Railway Logo ************ You have used $10.02 *****\n-----\nSee usage"),
+            "Railway Logo You have used $10.02 See usage"
+        );
+        assert_eq!(
+            clean_preview(
+                "Vercel /* Scoped */ .ip-email .ip-cta, .ip-email a { color: #000; } \
+                 @media (max-width: 600px) { .x { padding: 0 } } A new project is ready"
+            ),
+            "A new project is ready"
+        );
+        assert_eq!(clean_preview("Vercel .ip-email { color: #000; padding"), "");
+        assert_eq!(
+            clean_preview("A & B, x{y} and AT&T, Mehr..."),
+            "A & B, x{y} and AT&T, Mehr..."
+        );
+        assert_eq!(clean_preview("Hallo\u{200C}\u{034F} Welt"), "Hallo Welt");
+    }
 
     #[test]
     fn parses_headers_and_preview() {

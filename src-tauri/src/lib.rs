@@ -198,6 +198,9 @@ pub fn run() {
                 if let Err(e) = refresh.refresh_stored_html() {
                     tracing::warn!("could not refresh stored mail HTML: {e}");
                 }
+                if let Err(e) = refresh.refresh_previews() {
+                    tracing::warn!("could not refresh previews: {e}");
+                }
             });
             let mcp = mcp::Mcp::new(state.clone());
             app.manage(state);
@@ -210,8 +213,14 @@ pub fn run() {
             tray::install(app.handle())?;
             let settings = app.state::<Arc<App>>().app_settings()?;
             apply_autostart(app.handle(), settings.autostart);
+            // The installer starts the new version with the arguments of the old one, so a
+            // redpanda started with Windows would come back hidden after an update.
+            let after_update = app
+                .state::<Arc<App>>()
+                .started_after_update(&app.package_info().version.to_string())
+                .unwrap_or(false);
             // Hidden in the config, so a start with Windows never flashes the window.
-            if !starts_hidden(&std::env::args().collect::<Vec<_>>()) {
+            if after_update || !starts_hidden(&std::env::args().collect::<Vec<_>>()) {
                 tray::show_main(app.handle());
             }
             // A mailto: link that started redpanda, picked up by the window once it is ready.

@@ -5,6 +5,7 @@ import { errorText } from "@/lib/actions";
 import { api, listen, type McpStatus } from "@/lib/ipc";
 import { cn } from "@/lib/format";
 import { useUi } from "@/stores/ui";
+import { ClaudeTools } from "./ClaudeTools";
 import { Button, Field, IconButton, Input, Spinner, Switch } from "./ui";
 
 /** The "Claude Code" settings tab: switches the MCP server and shows how to connect. */
@@ -83,6 +84,7 @@ export function ClaudeSettings() {
         label={t("claude.enable")}
         hint={t("claude.enableHint")}
       />
+      <ClaudeTools />
       {state && (
         <div className="flex items-center gap-2 text-[13px]">
           <span className={cn("size-2 shrink-0 rounded-full", state.ok ? "bg-emerald-500" : "bg-danger")} />
