@@ -133,13 +133,12 @@ impl App {
     /// is made from HTML changed since. In small batches, so the app keeps responding.
     pub fn refresh_previews(&self) -> Result<()> {
         let db = &self.core.db;
-        if db
-            .with(|c| queries::get_setting(c, SETTING_PREVIEW_VERSION))?
-            .as_deref()
-            == Some(PREVIEW_VERSION)
-        {
+        let stored = db.with(|c| queries::get_setting(c, SETTING_PREVIEW_VERSION))?;
+        if stored.as_deref() == Some(PREVIEW_VERSION) {
             return Ok(());
         }
+        // Since version 3 texts come from the HTML; after that only script texts needed fixing.
+        let since_html = stored.and_then(|v| v.parse::<u32>().ok()).is_some_and(|v| v >= 3);
         // Opened mails: their text is made again from the stored message.
         let mut after = 0;
         loop {
@@ -165,7 +164,11 @@ impl App {
         }
         // Mails whose text was only read ahead get it again from the server, newest first. Until
         // then their preview is cleaned as it is.
-        db.with(|c| queries::reload_texts(c))?;
+        if since_html {
+            db.with(|c| queries::reload_script_texts(c))?;
+        } else {
+            db.with(|c| queries::reload_texts(c))?;
+        }
         let mut after = 0;
         loop {
             let batch = db.with(|c| queries::preview_sources(c, after, 500))?;
@@ -584,14 +587,20 @@ impl App {
         self.core.db.with(|c| {
             let m = queries::get_summary(c, id)?;
             let ids = queries::thread_messages(c, &m.account_id, &m.thread_key)?;
-            let mut seen = std::collections::HashSet::new();
-            let mut out = Vec::new();
+            let mut known = std::collections::HashMap::new();
+            let mut out: Vec<MessageSummary> = Vec::new();
             for tid in ids {
                 let s = queries::get_summary(c, tid)?;
                 let extras = queries::header_extras(c, tid)?;
                 let key = extras.message_id.unwrap_or_else(|| format!("local:{tid}"));
-                if seen.insert(key) {
-                    out.push(s);
+                match known.get(&key) {
+                    None => {
+                        known.insert(key, out.len());
+                        out.push(s);
+                    }
+                    // The unread copy stands for the mail, so opening it marks it as read.
+                    Some(&i) if out[i].seen && !s.seen => out[i] = s,
+                    Some(_) => {}
                 }
             }
             Ok(out)
@@ -637,6 +646,10 @@ impl App {
     pub fn set_flags(&self, ids: &[i64], flag: FlagKind, value: bool, view: Option<&View>) -> Result<()> {
         let refs = self.core.db.with(|c| match view {
             Some(view) => queries::message_refs(c, &queries::row_messages(c, view, ids)?),
+            // A mail that is read is read in every folder it lies in.
+            None if value && matches!(flag, FlagKind::Seen) => {
+                queries::message_refs(c, &queries::with_copies(c, ids)?)
+            }
             None => queries::message_refs(c, ids),
         })?;
         for ((account_id, folder_id), msgs) in Self::group(refs) {
@@ -1298,10 +1311,10 @@ const SETTING_AUTOSTART: &str = "autostart";
 const SETTING_ASK_DEFAULT_MAIL: &str = "ask_default_mail";
 const SETTING_HTML_VERSION: &str = "html_version";
 /// Raise when the sanitizer changes its output, so stored bodies get cleaned again.
-const HTML_VERSION: &str = "2";
+const HTML_VERSION: &str = "3";
 const SETTING_PREVIEW_VERSION: &str = "preview_version";
 /// Raise when `clean_preview` changes its output, so stored previews are built again.
-const PREVIEW_VERSION: &str = "3";
+const PREVIEW_VERSION: &str = "4";
 const SETTING_INSTALLING_UPDATE: &str = "installing_update";
 
 #[derive(Debug, Clone, Serialize)]

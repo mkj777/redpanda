@@ -192,7 +192,7 @@ export function Composer() {
               if (s) update({ accountId: s.accountId, fromEmail: s.fromEmail });
             }}
             options={from}
-            className="h-7 flex-1 border-transparent px-0 focus:border-transparent"
+            className="h-7 flex-1 border-transparent px-0 focus-visible:border-transparent data-[state=open]:border-transparent"
           />
           {!showCc && (
             <Button size="sm" variant="ghost" className="text-muted" onClick={() => setShowCc(true)}>

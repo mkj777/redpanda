@@ -564,6 +564,7 @@ const BLOCK_TAGS: &[&str] = &[
 /// HTML as plain text. `mail_parser` starts a new line only at `<br>` and `</p>`, so text in
 /// separate `<div>`s, headings or table cells ran together: "Sign in to ClaudeClick the button".
 pub fn html_to_text(html: &str) -> String {
+    let html = &drop_hidden(html);
     let mut marked = String::with_capacity(html.len() + html.len() / 8);
     let mut last = 0;
     for (at, _) in html.match_indices('<') {
@@ -587,6 +588,40 @@ pub fn html_to_text(html: &str) -> String {
         .filter(|l| !l.trim().is_empty())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Removes comments, and `<script>` and `<style>` with what they hold. GitHub, for one, puts a
+/// block of JSON in a script that would otherwise become the text of the mail.
+fn drop_hidden(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len());
+    // Everything before `kept` is dealt with, the search goes on at `from`.
+    let (mut kept, mut from) = (0, 0);
+    while let Some(start) = lower[from..].find('<').map(|i| from + i) {
+        let rest = &lower[start..];
+        let end = if rest.starts_with("<!--") {
+            // `<!-->` is a whole comment, so the end is searched from the dashes of the start.
+            lower[start + 2..].find("-->").map(|i| start + 2 + i + 3)
+        } else {
+            let Some(tag) = ["script", "style"].into_iter().find(|t| {
+                rest[1..].starts_with(t)
+                    && rest[1 + t.len()..]
+                        .chars()
+                        .next()
+                        .is_none_or(|c| c == '>' || c == '/' || c.is_ascii_whitespace())
+            }) else {
+                from = start + 1;
+                continue;
+            };
+            rest.find(&format!("</{tag}"))
+                .and_then(|i| rest[i..].find('>').map(|j| start + i + j + 1))
+        };
+        out.push_str(&html[kept..start]);
+        kept = end.unwrap_or(html.len());
+        from = kept;
+    }
+    out.push_str(&html[kept..]);
+    out
 }
 
 /// Decodes RFC 2047 encoded words, as in `=?UTF-8?Q?Rechnung_M=C3=A4rz.pdf?=`.
@@ -660,6 +695,29 @@ Content-Type: text/plain; charset=utf-8\r\n\
         assert_eq!(text_of(raw).unwrap(), "This sign-in looks different\nMUST GAP");
         let plain = b"Content-Type: text/plain; charset=utf-8\r\n\r\nJust text\r\n";
         assert_eq!(text_of(plain).unwrap().trim(), "Just text");
+    }
+
+    #[test]
+    fn tags_named_in_comments_hide_nothing() {
+        let text = html_to_text("<!-- no <style> here --><p>Your code is 1234</p><!--><p>Bye</p>");
+        assert!(
+            text.contains("Your code is 1234") && text.contains("Bye"),
+            "{text}"
+        );
+        let text = html_to_text("<style><!-- p{} --></style><p>Hi</p><styles>x</styles>");
+        assert!(
+            text.contains("Hi") && text.contains('x') && !text.contains("p{}"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn scripts_and_styles_are_no_text() {
+        let text = html_to_text(
+            "<p>Closed #1052.</p><STYLE>p{color:red}</style>\
+             <script type=\"application/ld+json\">[{\"@context\": \"http://schema.org\"}]</script><p>Bye</p>",
+        );
+        assert_eq!(text, "Closed #1052.\nBye");
     }
 
     #[test]

@@ -10,12 +10,15 @@ import {
   FolderInput,
   ImageOff,
   Mail,
+  Moon,
+  RemoveFormatting,
   Paperclip,
   Reply,
   ReplyAll,
   ShieldAlert,
   ShieldCheck,
   Star,
+  Sun,
   Trash2,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -31,17 +34,18 @@ import {
   remove,
   reply,
   reportError,
-  rowView,
   spamAction,
   toggleFlagged,
   toggleSeen,
 } from "@/lib/actions";
 import { attachmentKey, fileDrag, onFile, savedFile, useDownloads } from "@/stores/downloads";
 import { useMail } from "@/stores/mail";
-import { useSettings } from "@/stores/settings";
-import { HtmlBody, TextBody } from "./MessageBody";
+import { useLook, useSettings } from "@/stores/settings";
+import { HtmlBody, TextBody, useTheme } from "./MessageBody";
 import { folderLabel } from "./Sidebar";
 import { Avatar, Button, IconButton, Spinner } from "./ui";
+
+const SKELETON_LINES = ["w-full", "w-11/12", "w-4/5", "w-full", "w-3/5", "gap", "w-full", "w-2/3"];
 import { UnsubscribeLink } from "./Unsubscribe";
 
 /** One attachment of an open mail. Drag it into another app, or save it to Downloads. */
@@ -134,19 +138,30 @@ function RemoteBar({ msg, onAllow }: { msg: MessageDetail; onAllow: () => void }
   );
 }
 
-/** Shown only when loading takes long enough to notice, so a quick open never flashes it. */
-function Loading() {
+/** The outline of a message while it loads. Shown only once loading takes long enough to notice,
+ * so a quick open never flashes it. */
+function Loading({ subject = false }: { subject?: boolean }) {
   const { t } = useTranslation();
   const [show, setShow] = useState(false);
   useEffect(() => {
-    const timer = setTimeout(() => setShow(true), 250);
+    const timer = setTimeout(() => setShow(true), 120);
     return () => clearTimeout(timer);
   }, []);
   if (!show) return null;
   return (
-    <div className="flex items-center gap-2 py-6 text-sm text-muted">
-      <Spinner className="size-3.5" />
-      {t("reader.loading")}
+    <div role="status" aria-label={t("reader.loading")} className="animate-pulse py-4">
+      {subject && <div className="mb-5 mt-1 h-5 w-2/3 rounded bg-hover" />}
+      <div className="mb-4 flex items-center gap-3">
+        <div className="size-8 shrink-0 rounded-full bg-hover" />
+        <div className="flex-1 space-y-2">
+          <div className="h-3 w-40 rounded bg-hover" />
+          <div className="h-2.5 w-56 rounded bg-hover" />
+        </div>
+        <div className="h-2.5 w-28 rounded bg-hover" />
+      </div>
+      <div className="space-y-3 rounded-md border border-line p-5">
+        {SKELETON_LINES.map((w, i) => (w === "gap" ? <div key={i} className="h-2" /> : <div key={i} className={cn("h-3 rounded bg-hover", w)} />))}
+      </div>
     </div>
   );
 }
@@ -155,12 +170,18 @@ export function MessageView({
   summary,
   isLast,
   unsubscribeLink = true,
+  onLook,
+  onCollapse,
   onReady,
 }: {
   summary: MessageSummary;
   isLast: boolean;
   /** Off where the page around it offers unsubscribing already. */
   unsubscribeLink?: boolean;
+  /** Tells whether the message shows dark. */
+  onLook?: (dark: boolean) => void;
+  /** Folds the message back into its row; absent when it is the only one. */
+  onCollapse?: () => void;
   /** Called once the message can be shown in one piece. */
   onReady?: (id: number) => void;
 }) {
@@ -171,6 +192,8 @@ export function MessageView({
   const [allowed, setAllowed] = useState(false);
   const [bodyShown, setBodyShown] = useState(false);
   const autoLoad = useSettings((s) => s.autoLoadImages);
+  const look = useLook(msg?.from?.email ?? summary.from?.email ?? "");
+  const appDark = useTheme().dark;
   const inJunk = useMail((s) => s.folders.find((f) => f.id === summary.folderId)?.role === "junk");
   const remote = allowed || (autoLoad && !inJunk);
   // Plain text is laid out with the rest, HTML once its frame has measured the mail.
@@ -208,7 +231,14 @@ export function MessageView({
       {msg && (
         // Laid out while hidden, so the header and the whole body appear together.
         <article className={cn("py-4", !ready && "invisible absolute inset-x-0")}>
-          <header className="mb-4 flex items-start gap-3">
+          <header
+            className={cn("mb-4 flex items-start gap-3", onCollapse && "-mx-2 cursor-pointer rounded-md px-2 py-1 hover:bg-hover/60")}
+            onClick={(e) => {
+              // Not when a button or link inside was meant, or text was selected.
+              if (!onCollapse || (e.target as Element).closest("button, a") || window.getSelection()?.toString()) return;
+              onCollapse();
+            }}
+          >
             <Avatar address={msg.from} />
             <div className="min-w-0 flex-1">
               <div className="flex items-baseline gap-2">
@@ -229,9 +259,9 @@ export function MessageView({
           </header>
           {msg.html && msg.hasRemoteContent && !remote && <RemoteBar msg={msg} onAllow={() => setAllowed(true)} />}
           {msg.html ? (
-            <HtmlBody html={msg.html} allowRemote={remote} onReady={() => setBodyShown(true)} />
+            <HtmlBody html={msg.html} allowRemote={remote} look={look} onLook={onLook} onReady={() => setBodyShown(true)} />
           ) : (
-            <TextBody text={msg.text ?? ""} />
+            <TextBody text={msg.text ?? ""} light={appDark && look === "light"} />
           )}
           <Attachments msg={msg} />
         </article>
@@ -243,7 +273,10 @@ export function MessageView({
 function CollapsedMessage({ m, onOpen }: { m: MessageSummary; onOpen: () => void }) {
   const { i18n, t } = useTranslation();
   return (
-    <button onClick={onOpen} className="flex w-full items-center gap-3 border-b border-line py-2.5 text-left hover:bg-hover/60">
+    <button
+      onClick={onOpen}
+      className="-mx-2 flex w-[calc(100%+1rem)] items-center gap-3 border-b border-line px-2 py-2.5 text-left hover:bg-hover/60"
+    >
       <span className="w-40 shrink-0 truncate text-[13px] font-medium">{displayName(m.from) || t("list.unknownSender")}</span>
       <span className="min-w-0 flex-1 truncate text-[13px] text-muted">{m.preview}</span>
       <span className="shrink-0 text-xs text-muted">{fullDate(m.date, i18n.language)}</span>
@@ -328,6 +361,11 @@ function Conversation({ summary }: { summary: MessageSummary }) {
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const [ready, setReady] = useState<Set<number>>(new Set());
   const [revealed, setRevealed] = useState(false);
+  const appDark = useTheme().dark;
+  // How each HTML mail turned out, plain text shows dark.
+  const [showsDark, setShowsDark] = useState<Record<number, boolean>>({});
+  const accounts = useMail((s) => s.accounts);
+  const [showOlder, setShowOlder] = useState(false);
   const onReady = useCallback((id: number) => setReady((r) => (r.has(id) ? r : new Set(r).add(id))), []);
   // The subject and every opened message appear together. Once shown, a message opened later
   // or a reply that arrives fills in on its own instead of hiding everything again.
@@ -350,24 +388,62 @@ function Conversation({ summary }: { summary: MessageSummary }) {
         if (!alive) return;
         const msgs = list.length ? list : [summary];
         setThread(msgs);
-        const unread = msgs.filter((m) => !m.seen).map((m) => m.id);
-        setExpanded(new Set([msgs[msgs.length - 1].id, ...unread]));
+        setExpanded(new Set([msgs[msgs.length - 1].id]));
       });
-    // Another view may be open by the time the user moves on.
-    const openedIn = rowView();
-    const timer = markOnLeave ? undefined : setTimeout(() => markSeen(summary, openedIn), 400);
     return () => {
       alive = false;
-      clearTimeout(timer);
-      // Runs on every reload of the conversation too, but marks only when another message (or none) is selected.
-      if (markOnLeave && useMail.getState().selectedId !== summary.id) void markSeen(summary, openedIn);
     };
     // Reload on a changed conversation.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [threadKey, threads]);
 
+  // Only a mail that was shown is read, closed ones of the conversation stay unread.
+  const opened = useRef(new Map<number, MessageSummary>());
+  const marked = useRef(new Set<number>());
+  const leaving = useRef(markOnLeave);
+  useEffect(() => {
+    const showing = (thread ?? []).filter((m) => expanded.has(m.id));
+    for (const m of showing) opened.current.set(m.id, m);
+    if (leaving.current) return;
+    const timer = setTimeout(() => {
+      for (const m of showing) {
+        // Once per mail, so one marked unread again by hand stays unread.
+        if (marked.current.has(m.id)) continue;
+        marked.current.add(m.id);
+        void markSeen(m);
+      }
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [thread, expanded]);
+  useEffect(
+    () => () => {
+      if (!leaving.current || useMail.getState().selectedId === summary.id) return;
+      for (const m of opened.current.values()) void markSeen(m);
+    },
+    [summary.id],
+  );
+
   const list = thread ?? [];
   const latest = list[list.length - 1] ?? summary;
+  // The button for light and dark is about the other side: the latest mail that is not the user's.
+  const own = new Set(accounts.flatMap((a) => [a.email, ...a.aliases.map((x) => x.email)]).map((e) => e.toLowerCase()));
+  const target = [...list].reverse().find((m) => m.from && !own.has(m.from.email.toLowerCase())) ?? latest;
+  const sender = target.from?.email.toLowerCase() ?? "";
+  const senderLook = useSettings((s) => s.looks[sender]);
+  const mailLook = useSettings((s) => s.mailLook);
+  const look = useLook(sender);
+  const setLook = useSettings((s) => s.setLook);
+  const clearLook = useSettings((s) => s.clearLook);
+  const dark = look ? look === "dark" : (showsDark[target.id] ?? true);
+  // Older messages that are closed hide behind one row, up to the first open one.
+  const firstShown = list.findIndex((m, i) => expanded.has(m.id) || i === list.length - 1);
+  const hidden = showOlder ? 0 : firstShown;
+  const toggle = (id: number) =>
+    setExpanded((e) => {
+      const next = new Set(e);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
 
   return (
     <section className="flex h-full flex-col bg-bg">
@@ -395,6 +471,17 @@ function Conversation({ summary }: { summary: MessageSummary }) {
           </IconButton>
         )}
         <IconButton
+          label={summary.flagged ? t("action.unstar") : t("action.star")}
+          shortcut="S"
+          active={summary.flagged}
+          onClick={() => toggleFlagged([summary])}
+        >
+          <Star size={16} className={cn(summary.flagged && "fill-accent")} />
+        </IconButton>
+        <IconButton label={summary.seen ? t("action.markUnread") : t("action.markRead")} shortcut="U" onClick={() => toggleSeen([summary])}>
+          <Mail size={16} />
+        </IconButton>
+        <IconButton
           label={t("action.exportPdf")}
           onClick={async () => {
             try {
@@ -409,33 +496,61 @@ function Conversation({ summary }: { summary: MessageSummary }) {
           <FileDown size={16} />
         </IconButton>
         <span className="flex-1" />
-        <IconButton
-          label={summary.flagged ? t("action.unstar") : t("action.star")}
-          shortcut="S"
-          active={summary.flagged}
-          onClick={() => toggleFlagged([summary])}
-        >
-          <Star size={16} className={cn(summary.flagged && "fill-accent")} />
-        </IconButton>
-        <IconButton label={summary.seen ? t("action.markUnread") : t("action.markRead")} shortcut="U" onClick={() => toggleSeen([summary])}>
-          <Mail size={16} />
-        </IconButton>
+        {appDark && look && (
+          <IconButton
+            label={t("action.showAsSent")}
+            // With a look for all mails in the settings, this sender needs "as sent" of its own.
+            onClick={() => (mailLook === "asSent" && senderLook ? clearLook(sender) : setLook(sender, "asSent"))}
+          >
+            <RemoveFormatting size={16} />
+          </IconButton>
+        )}
+        {appDark && (
+          <IconButton
+            label={dark ? t("action.showLight") : t("action.showDark")}
+            onClick={() => setLook(sender, dark ? "light" : "dark")}
+          >
+            {dark ? <Sun size={16} /> : <Moon size={16} />}
+          </IconButton>
+        )}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="relative mx-auto max-w-[860px] px-6 pb-10">
-          {!shown && <Loading />}
+          {!shown && <Loading subject />}
           {/* Laid out while hidden, so the iframes measure the mails at their real width. */}
           <div className={cn(!shown && "invisible absolute inset-x-6 top-0")}>
             <h1 className="selectable pt-5 text-lg font-semibold leading-snug">{summary.subject || t("list.noSubject")}</h1>
-            {list.map((m, i) =>
-              expanded.has(m.id) ? (
-                <div key={m.id} className={cn(i < list.length - 1 && "border-b border-line")}>
-                  <MessageView summary={m} isLast={i === list.length - 1} onReady={onReady} />
-                </div>
-              ) : (
-                <CollapsedMessage key={m.id} m={m} onOpen={() => setExpanded(new Set([...expanded, m.id]))} />
-              ),
+            {hidden > 0 && (
+              <button
+                onClick={() => setShowOlder(true)}
+                className="relative my-2 flex w-full items-center justify-center py-2 text-xs font-medium text-muted hover:text-fg"
+              >
+                <span className="absolute inset-x-0 top-1/2 border-t border-line" />
+                <span className="relative rounded-full border border-line bg-bg px-3 py-1">{t("reader.older", { count: hidden })}</span>
+              </button>
             )}
+            {list.map((m, i) => {
+              const open = expanded.has(m.id);
+              return (
+                <div key={m.id}>
+                  {i >= hidden && !open && <CollapsedMessage m={m} onOpen={() => toggle(m.id)} />}
+                  {/* Closed messages load ahead at their real width, so opening one shows it at once. */}
+                  <div
+                    className={cn(
+                      open ? i < list.length - 1 && "border-b border-line" : "invisible absolute inset-x-0 top-0 h-0 overflow-hidden",
+                    )}
+                  >
+                    <MessageView
+                      summary={m}
+                      isLast={i === list.length - 1}
+                      onLook={m.id === target.id ? (d) => setShowsDark((s) => ({ ...s, [m.id]: d })) : undefined}
+                      onCollapse={list.length > 1 ? () => toggle(m.id) : undefined}
+                      onReady={onReady}
+                    />
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       </div>

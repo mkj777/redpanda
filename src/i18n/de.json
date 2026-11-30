@@ -75,7 +75,10 @@
     "markUnread": "Als ungelesen markieren",
     "spam": "Als Spam markieren",
     "notSpam": "Kein Spam",
-    "moveTo": "Verschieben nach"
+    "moveTo": "Verschieben nach",
+    "showLight": "Hell anzeigen",
+    "showDark": "Dunkel anzeigen",
+    "showAsSent": "Wie gesendet anzeigen"
   },
   "toast": {
     "archived_one": "Konversation archiviert",
@@ -104,7 +107,9 @@
     "save": "Herunterladen",
     "blockedType": "Dieser Dateityp kann nur gespeichert, nicht direkt geöffnet werden.",
     "reveal": "Im Ordner zeigen",
-    "noJunkFolder": "Dieses Konto hat keinen Spam-Ordner."
+    "noJunkFolder": "Dieses Konto hat keinen Spam-Ordner.",
+    "older_one": "{{count}} ältere Nachricht",
+    "older_other": "{{count}} ältere Nachrichten"
   },
   "downloads": {
     "title": "Downloads",
@@ -238,6 +243,7 @@
     "tab": {
       "accounts": "Konten",
       "general": "Allgemein",
+      "design": "Design",
       "claude": "Claude-Zugriff",
       "shortcuts": "Tastenkürzel"
     },
@@ -251,15 +257,23 @@
     "removeConfirm": "Entfernt das Konto und die lokale Kopie. Auf dem Server ändert sich nichts.",
     "noAccounts": "Noch keine Konten.",
     "language": "Sprache",
-    "lang": {
-      "system": "Wie Windows"
-    },
+    "systemNow": "System ({{current}})",
     "theme": "Darstellung",
     "themeOption": {
-      "system": "Wie Windows",
       "light": "Hell",
       "dark": "Dunkel"
     },
+    "mailLook": "E-Mails",
+    "mailLookOption": {
+      "asSent": "Wie gesendet",
+      "dark": "Immer dunkel",
+      "light": "Immer hell"
+    },
+    "mailLookHint": "Gilt, solange die App dunkel ist. Was du in einer E-Mail für den Absender wählst, hat Vorrang.",
+    "senderLooks_one": "{{count}} Absender mit eigener Darstellung",
+    "senderLooks_other": "{{count}} Absender mit eigener Darstellung",
+    "senderLooksNone": "Noch kein Absender hat eine eigene Darstellung. Wähle sie in einer E-Mail mit Sonne oder Mond.",
+    "senderLookRemove": "Entfernen, wie oben eingestellt zeigen",
     "threads": "Nachrichten als Konversationen gruppieren",
     "autoLoadImages": "Externe Bilder immer laden (außer im Spam-Ordner)",
     "closeToTray": "Beim Schließen im Infobereich weiterlaufen",
@@ -275,13 +289,13 @@
     "portInUse": "Port {{port}} ist belegt. Wähle unten einen anderen.",
     "portInvalid": "Der Port muss zwischen 1024 und 65535 liegen.",
     "connectTitle": "Mit Claude Code verbinden",
-    "connectText": "Trägt redpanda für dein Benutzerkonto in Claude Code ein. Danach in einer neuen Claude-Code-Sitzung mit /mcp prüfen.",
+    "connectText": "Danach in einer neuen Claude-Code-Sitzung mit /mcp prüfen.",
     "connect": "In Claude Code eintragen",
     "connected": "redpanda ist in Claude Code eingetragen",
     "copyCommand": "Befehl kopieren",
     "notInstalled": "Der Befehl claude wurde nicht gefunden. Kopiere den Befehl und führe ihn selbst aus.",
     "desktopTitle": "Mit Claude Desktop verbinden",
-    "desktopText": "Trägt redpanda in Claude Desktop ein. Danach Claude Desktop neu starten.",
+    "desktopText": "Danach Claude Desktop neu starten.",
     "desktopConnect": "In Claude Desktop eintragen",
     "desktopConnected": "In Claude Desktop eingetragen. Starte Claude Desktop neu.",
     "desktopNotInstalled": "Claude Desktop nicht gefunden.",
@@ -294,7 +308,6 @@
     "rotated": "Neuer Schlüssel. Trage redpanda in Claude Code neu ein.",
     "copied": "In die Zwischenablage kopiert",
     "port": "Port",
-    "safety": "Claude Code fragt vor jedem Senden nach. Erlaube send_mail nicht dauerhaft, dann siehst du jede E-Mail, bevor sie rausgeht.",
     "toolsButton": "Was Claude darf",
     "toolsTitle": "Was Claude darf",
     "toolsIntro": "Solange der Zugriff an ist, nutzen Claude Code und Claude Desktop redpanda über diese Werkzeuge.",

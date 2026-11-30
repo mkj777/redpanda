@@ -701,6 +701,18 @@ pub fn reload_texts(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Like [`reload_texts`], but only for mails whose text took in the JSON of a script.
+pub fn reload_script_texts(c: &Connection) -> Result<()> {
+    c.execute(
+        "UPDATE messages SET text_state = 0 WHERE text_state != 0 \
+         AND NOT EXISTS (SELECT 1 FROM bodies b WHERE b.message_id = messages.id) \
+         AND (length(preview) < 3 OR id IN \
+             (SELECT rowid FROM messages_fts WHERE body LIKE '%\"@context\"%'))",
+        [],
+    )?;
+    Ok(())
+}
+
 pub fn set_preview(c: &Connection, id: i64, preview: &str) -> Result<()> {
     c.execute(
         "UPDATE messages SET preview = ?2 WHERE id = ?1",
@@ -916,6 +928,24 @@ pub fn get_summary(c: &Connection, id: i64) -> Result<MessageSummary> {
     )
     .optional()?
     .ok_or_else(|| AppError::NotFound(format!("message {id}")))
+}
+
+/// `ids`, plus the other messages of their accounts with the same Message-ID.
+pub fn with_copies(c: &Connection, ids: &[i64]) -> Result<Vec<i64>> {
+    let mut all = ids.to_vec();
+    let mut stmt = c.prepare(
+        "SELECT m.id FROM json_each(?1) j JOIN messages r ON r.id = j.value \
+           JOIN messages m ON m.account_id = r.account_id AND m.thread_key = r.thread_key \
+             AND m.message_id = r.message_id",
+    )?;
+    let copies = stmt.query_map([serde_json::to_string(ids)?], |r| r.get::<_, i64>(0))?;
+    for id in copies {
+        let id = id?;
+        if !all.contains(&id) {
+            all.push(id);
+        }
+    }
+    Ok(all)
 }
 
 /// Messages of the same conversation, oldest first.

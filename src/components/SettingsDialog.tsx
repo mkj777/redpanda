@@ -1,20 +1,69 @@
 import * as Menu from "@radix-ui/react-dropdown-menu";
-import { MoreHorizontal, RefreshCw, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, MoreHorizontal, RefreshCw, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, type Account, type AppSettings } from "@/lib/ipc";
 import { DefaultMailSetting } from "./DefaultMail";
 import { errorText } from "@/lib/actions";
+import { resolveLanguage } from "@/i18n";
 import { cn } from "@/lib/format";
 import { useMail } from "@/stores/mail";
-import { useSettings, type Language, type Theme } from "@/stores/settings";
+import { useSettings, type Language, type MailLook, type Theme } from "@/stores/settings";
 import { useUi } from "@/stores/ui";
 import { ClaudeSettings } from "./ClaudeSettings";
 import { UpdateSettings } from "./UpdateSettings";
 import { ProviderIcon } from "./ProviderIcon";
 import { Button, Dialog, Field, IconButton, Input, Select, Spinner, Switch } from "./ui";
 
+/** Each language in its own words. */
+const LANGUAGES = { en: "English", de: "Deutsch" } as const;
+
 const COLORS = ["#c2410c", "#2563eb", "#059669", "#7c3aed", "#db2777", "#0891b2", "#ca8a04", "#4b5563"];
+
+/** The looks picked in emails for single senders, to change or remove later. */
+function SenderLooks() {
+  const { t } = useTranslation();
+  const looks = useSettings((s) => s.looks);
+  const setLook = useSettings((s) => s.setLook);
+  const clearLook = useSettings((s) => s.clearLook);
+  const [open, setOpen] = useState(false);
+  const senders = Object.keys(looks).sort();
+  if (!senders.length) return <p className="text-xs text-muted">{t("settings.senderLooksNone")}</p>;
+  return (
+    <div>
+      <button
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        className="flex items-center gap-1 text-[13px] font-medium text-muted hover:text-fg"
+      >
+        {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+        {t("settings.senderLooks", { count: senders.length })}
+      </button>
+      {open && (
+        <ul className="mt-2 rounded-md border border-line">
+          {senders.map((sender) => (
+            <li key={sender} className="flex items-center gap-2 border-b border-line px-3 py-1.5 last:border-b-0">
+              <span className="selectable min-w-0 flex-1 truncate text-[13px]">{sender}</span>
+              <Select<MailLook>
+                className="w-32"
+                value={looks[sender]}
+                onChange={(look) => setLook(sender, look)}
+                options={[
+                  { value: "asSent", label: t("settings.mailLookOption.asSent") },
+                  { value: "dark", label: t("settings.mailLookOption.dark") },
+                  { value: "light", label: t("settings.mailLookOption.light") },
+                ]}
+              />
+              <IconButton label={t("settings.senderLookRemove")} className="size-7" onClick={() => clearLook(sender)}>
+                <X size={14} />
+              </IconButton>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
 
 function AccountRow({ account }: { account: Account }) {
   const { t } = useTranslation();
@@ -189,11 +238,15 @@ export function SettingsDialog() {
   const setWizardOpen = useUi((s) => s.setWizardOpen);
   const accounts = useMail((s) => s.accounts);
   const settings = useSettings();
-  const [tab, setTab] = useState<"accounts" | "general" | "claude" | "shortcuts">("accounts");
+  const [tab, setTab] = useState<"accounts" | "general" | "design" | "claude" | "shortcuts">("accounts");
   const [appSettings, setAppSettings] = useState<AppSettings | null>(null);
 
+  const [systemTheme, setSystemTheme] = useState<"light" | "dark">("light");
+
   useEffect(() => {
-    if (open) void api.getAppSettings().then(setAppSettings).catch(() => undefined);
+    if (!open) return;
+    void api.getAppSettings().then(setAppSettings).catch(() => undefined);
+    void api.systemTheme().then(setSystemTheme).catch(() => undefined);
   }, [open]);
 
   const setCloseToTray = async (closeToTray: boolean) => {
@@ -218,7 +271,7 @@ export function SettingsDialog() {
     >
       <div className="flex h-full flex-col">
         <div role="tablist" className="flex shrink-0 gap-4 border-b border-line px-4">
-          {(["accounts", "general", "claude", "shortcuts"] as const).map((k) => (
+          {(["accounts", "general", "design", "claude", "shortcuts"] as const).map((k) => (
             <button
               key={k}
               role="tab"
@@ -260,21 +313,9 @@ export function SettingsDialog() {
                   value={settings.language}
                   onChange={settings.setLanguage}
                   options={[
-                    { value: "system", label: t("settings.lang.system") },
-                    { value: "en", label: "English" },
-                    { value: "de", label: "Deutsch" },
-                  ]}
-                />
-              </Field>
-              <Field label={t("settings.theme")} htmlFor="set-theme">
-                <Select<Theme>
-                  id="set-theme"
-                  value={settings.theme}
-                  onChange={settings.setTheme}
-                  options={[
-                    { value: "system", label: t("settings.themeOption.system") },
-                    { value: "light", label: t("settings.themeOption.light") },
-                    { value: "dark", label: t("settings.themeOption.dark") },
+                    { value: "system", label: t("settings.systemNow", { current: LANGUAGES[resolveLanguage("system")] }) },
+                    { value: "en", label: LANGUAGES.en },
+                    { value: "de", label: LANGUAGES.de },
                   ]}
                 />
               </Field>
@@ -298,6 +339,41 @@ export function SettingsDialog() {
               )}
               <DefaultMailSetting />
               <UpdateSettings />
+            </div>
+          )}
+          {tab === "design" && (
+            <div className="flex flex-col gap-4 pt-4">
+              <Field label={t("settings.theme")} htmlFor="set-theme">
+                <Select<Theme>
+                  id="set-theme"
+                  value={settings.theme}
+                  onChange={settings.setTheme}
+                  options={[
+                    {
+                      value: "system",
+                      label: t("settings.systemNow", {
+                        current: t(`settings.themeOption.${systemTheme}`),
+                      }),
+                    },
+                    { value: "dark", label: t("settings.themeOption.dark") },
+                    { value: "light", label: t("settings.themeOption.light") },
+                  ]}
+                />
+              </Field>
+              <Field label={t("settings.mailLook")} htmlFor="set-mail-look">
+                <Select<MailLook>
+                  id="set-mail-look"
+                  value={settings.mailLook}
+                  onChange={settings.setMailLook}
+                  options={[
+                    { value: "asSent", label: t("settings.mailLookOption.asSent") },
+                    { value: "dark", label: t("settings.mailLookOption.dark") },
+                    { value: "light", label: t("settings.mailLookOption.light") },
+                  ]}
+                />
+                <p className="text-xs text-muted">{t("settings.mailLookHint")}</p>
+              </Field>
+              <SenderLooks />
             </div>
           )}
           {tab === "claude" && <ClaudeSettings />}

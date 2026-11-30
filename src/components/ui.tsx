@@ -1,6 +1,7 @@
 import * as RadixDialog from "@radix-ui/react-dialog";
+import * as Menu from "@radix-ui/react-dropdown-menu";
 import * as Tooltip from "@radix-ui/react-tooltip";
-import { X } from "lucide-react";
+import { Check, ChevronDown, X } from "lucide-react";
 import { forwardRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from "react";
 import { cn, initials } from "@/lib/format";
 import type { Address } from "@/lib/ipc";
@@ -99,22 +100,42 @@ export function Select<T extends string>({
   className?: string;
   id?: string;
 }) {
+  const current = options.find((o) => o.value === value);
   return (
-    <select
-      id={id}
-      value={value}
-      onChange={(e) => onChange(e.target.value as T)}
-      className={cn(
-        "h-8 rounded-md border border-line-strong bg-surface px-2 text-sm text-fg outline-none focus:border-accent focus-visible:outline-none",
-        className,
-      )}
-    >
-      {options.map((o) => (
-        <option key={o.value} value={o.value}>
-          {o.label}
-        </option>
-      ))}
-    </select>
+    <Menu.Root modal={false}>
+      <Menu.Trigger
+        id={id}
+        className={cn(
+          "flex h-8 items-center justify-between gap-2 rounded-md border border-line-strong bg-surface px-2.5 text-left text-sm text-fg outline-none hover:bg-hover focus-visible:border-accent data-[state=open]:border-accent",
+          className,
+        )}
+      >
+        <span className="truncate">{current?.label}</span>
+        <ChevronDown size={14} className="shrink-0 text-muted" />
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Content
+          align="start"
+          sideOffset={4}
+          className="z-50 max-h-80 min-w-[var(--radix-dropdown-menu-trigger-width)] overflow-y-auto rounded-md border border-line bg-surface p-1 shadow-[0_2px_8px_rgba(0,0,0,0.1)]"
+        >
+          <Menu.RadioGroup value={value} onValueChange={(v) => onChange(v as T)}>
+            {options.map((o) => (
+              <Menu.RadioItem
+                key={o.value}
+                value={o.value}
+                className="flex h-7 cursor-default items-center gap-2 rounded px-2 text-[13px] text-fg outline-none data-[highlighted]:bg-hover"
+              >
+                <span className="flex-1 truncate">{o.label}</span>
+                <Menu.ItemIndicator>
+                  <Check size={14} className="text-accent" />
+                </Menu.ItemIndicator>
+              </Menu.RadioItem>
+            ))}
+          </Menu.RadioGroup>
+        </Menu.Content>
+      </Menu.Portal>
+    </Menu.Root>
   );
 }
 

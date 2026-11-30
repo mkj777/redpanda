@@ -264,6 +264,8 @@ export const api = {
   /** Searches every account on its server too; the hits then show up in the search view. */
   searchServer: (query: string) => call<number>("search_server", { query }),
   getMessage: (id: number) => call<MessageDetail>("get_message", { id }),
+  /** Light or dark as set in Windows, whatever theme the app has. */
+  systemTheme: () => call<"light" | "dark">("system_theme"),
   getThread: (id: number) => call<MessageSummary[]>("get_thread", { id }),
   /** With `view`, each message stands for a conversation row there, and the flag also goes to the
    * other mails of the conversation that the view covers. */

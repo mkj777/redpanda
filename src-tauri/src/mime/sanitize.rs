@@ -68,9 +68,42 @@ const GENERIC_ATTRS: &[&str] = &[
     "nowrap",
 ];
 
+/// Marks the element that was the mail's `<body>`. The reading pane puts its attributes back on
+/// the body of the frame.
+pub const BODY_MARK: &str = "data-rp-body";
+
+/// The parser drops a `<body>` inside a fragment and with it the mail's background, margins, class
+/// and id. Turned into a marked `<div>`, they survive until the reading pane restores them.
+fn keep_body(html: &str) -> Cow<'_, str> {
+    let lower = html.to_ascii_lowercase();
+    let Some(open) = lower.match_indices("<body").map(|(i, _)| i).find(|&i| {
+        lower
+            .as_bytes()
+            .get(i + 5)
+            .is_some_and(|c| *c == b'>' || *c == b'/' || c.is_ascii_whitespace())
+    }) else {
+        return Cow::Borrowed(html);
+    };
+    let mut out = String::with_capacity(html.len() + 16);
+    out.push_str(&html[..open]);
+    out.push_str("<div ");
+    out.push_str(BODY_MARK);
+    let rest = &html[open + 5..];
+    match lower[open + 5..].rfind("</body") {
+        Some(close) => {
+            out.push_str(&rest[..close]);
+            out.push_str("</div");
+            out.push_str(&rest[close + 6..]);
+        }
+        None => out.push_str(rest),
+    }
+    Cow::Owned(out)
+}
+
 /// Cleans mail HTML: no scripts, forms, event handlers or dangerous URLs. `cid:` image
 /// references are replaced with the data URLs from `cid_map`.
 pub fn sanitize_html(html: &str, cid_map: &HashMap<String, String>) -> Sanitized {
+    let html = keep_body(html);
     let has_remote = Arc::new(AtomicBool::new(false));
     let flag = has_remote.clone();
     let cid_map = cid_map.clone();
@@ -84,6 +117,7 @@ pub fn sanitize_html(html: &str, cid_map: &HashMap<String, String>) -> Sanitized
         .add_tag_attributes("img", &["src", "alt", "width", "height", "border", "align"])
         .add_tag_attributes("a", &["href", "name"])
         .add_tag_attributes("font", &["color", "face", "size"])
+        .add_tag_attributes("div", &[BODY_MARK])
         .url_schemes(HashSet::from([
             "http", "https", "mailto", "data", "cid", "tel", "rpimg",
         ]))
@@ -92,7 +126,7 @@ pub fn sanitize_html(html: &str, cid_map: &HashMap<String, String>) -> Sanitized
         .attribute_filter(move |element, attribute, value| {
             filter_attribute(element, attribute, value, &cid_map, &flag)
         });
-    let html = builder.clean(html).to_string();
+    let html = builder.clean(&html).to_string();
     Sanitized {
         html,
         has_remote: has_remote.load(Ordering::Relaxed),
@@ -203,6 +237,22 @@ mod tests {
         );
         assert!(!s.html.contains("Login Code"), "{}", s.html);
         assert!(s.html.contains("Hi"));
+    }
+
+    #[test]
+    fn keeps_what_the_body_carries() {
+        let s = sanitize_html(
+            "<html><head><style>body{margin:0}</style></head>             <BODY class=\"dark\" bgcolor=\"#F6F8FA\" style=\"padding:0\"><p>Hi</p></BODY></html>",
+            &HashMap::new(),
+        );
+        assert!(s.html.contains("<style>body{margin:0}</style>"), "{}", s.html);
+        assert!(
+            s.html.contains("<div data-rp-body=\"\" class=\"dark\" bgcolor=\"#F6F8FA\" style=\"padding:0\"><p>Hi</p></div>"),
+            "{}",
+            s.html
+        );
+        let s = sanitize_html("<p>no body</p><bodyx>", &HashMap::new());
+        assert!(!s.html.contains("data-rp-body"), "{}", s.html);
     }
 
     #[test]

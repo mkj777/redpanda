@@ -776,6 +776,8 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown>): Pr
         .filter((a) => a.email.toLowerCase().startsWith(p) || a.name?.toLowerCase().split(" ").some((w) => w.startsWith(p)))
         .slice(0, 8);
     }
+    case "system_theme":
+      return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
     case "get_app_settings":
       return { ...appSettings };
     case "set_close_to_tray":

@@ -84,17 +84,21 @@ export function ClaudeSettings() {
         label={t("claude.enable")}
         hint={t("claude.enableHint")}
       />
-      <ClaudeTools />
-      {state && (
-        <div className="flex items-center gap-2 text-[13px]">
-          <span className={cn("size-2 shrink-0 rounded-full", state.ok ? "bg-emerald-500" : "bg-danger")} />
-          <span className={state.ok ? "text-muted" : "text-danger"}>{state.text}</span>
-          {busy && <Spinner className="size-3.5" />}
+      <div className="flex items-center gap-2 text-[13px]">
+        {state && (
+          <>
+            <span className={cn("size-2 shrink-0 rounded-full", state.ok ? "bg-emerald-500" : "bg-danger")} />
+            <span className={state.ok ? "text-muted" : "text-danger"}>{state.text}</span>
+            {busy && <Spinner className="size-3.5" />}
+          </>
+        )}
+        <div className="ml-auto">
+          <ClaudeTools />
         </div>
-      )}
+      </div>
       {status.enabled && (
         <>
-          <div className="flex flex-col gap-2 rounded-md border border-line p-3">
+          <div className="flex flex-col gap-2">
             <div className="text-[13px] font-medium">{t("claude.connectTitle")}</div>
             <p className="text-xs text-muted">{t("claude.connectText")}</p>
             <div className="flex flex-wrap gap-2">
@@ -115,7 +119,7 @@ export function ClaudeSettings() {
             {!status.claudeAvailable && <p className="text-xs text-muted">{t("claude.notInstalled")}</p>}
           </div>
 
-          <div className="flex flex-col gap-2 rounded-md border border-line p-3">
+          <div className="flex flex-col gap-2">
             <div className="text-[13px] font-medium">{t("claude.desktopTitle")}</div>
             <p className="text-xs text-muted">{t("claude.desktopText")}</p>
             <div className="flex flex-wrap gap-2">
@@ -181,7 +185,6 @@ export function ClaudeSettings() {
             </div>
           </Field>
 
-          <p className="text-xs text-muted">{t("claude.safety")}</p>
         </>
       )}
       {error && <p className="text-[13px] text-danger">{error}</p>}

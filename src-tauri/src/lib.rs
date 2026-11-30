@@ -269,6 +269,7 @@ pub fn run() {
             commands::get_message,
             commands::get_thread,
             commands::set_flags,
+            commands::system_theme,
             commands::move_messages,
             commands::delete_messages,
             commands::archive_messages,

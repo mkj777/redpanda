@@ -72,11 +72,11 @@ export async function toggleSeen(msgs: MessageSummary[]) {
   }
 }
 
-/** `view` is the one the mail was opened in, see `rowView`. */
-export async function markSeen(m: MessageSummary, view: ListView | null) {
+/** Marks one mail as read, not the rest of its conversation. */
+export async function markSeen(m: MessageSummary) {
   if (m.seen) return;
   try {
-    await api.setFlags([m.id], "seen", true, view);
+    await api.setFlags([m.id], "seen", true, null);
   } catch (e) {
     reportError(e);
   }

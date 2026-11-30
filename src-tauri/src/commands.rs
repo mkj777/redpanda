@@ -112,6 +112,22 @@ pub async fn get_message(state: AppState<'_>, id: i64) -> Result<MessageDetail> 
     state.get_message(id).await
 }
 
+/// Light or dark as set in Windows. The webview only knows the theme the window was given.
+#[tauri::command]
+pub fn system_theme() -> &'static str {
+    #[cfg(windows)]
+    {
+        use winreg::enums::HKEY_CURRENT_USER;
+        let light = winreg::RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+            .and_then(|k| k.get_value::<u32, _>("AppsUseLightTheme"));
+        if light.is_ok_and(|v| v == 0) {
+            return "dark";
+        }
+    }
+    "light"
+}
+
 #[tauri::command]
 pub fn get_thread(state: AppState<'_>, id: i64) -> Result<Vec<MessageSummary>> {
     state.get_thread(id)

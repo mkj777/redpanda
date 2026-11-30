@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
 import { useTranslation } from "react-i18next";
 import i18n, { resolveLanguage } from "@/i18n";
-import { api, listen } from "@/lib/ipc";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { api, isTauri, listen } from "@/lib/ipc";
 import { compose, composeMailto, errorText, installUpdate } from "@/lib/actions";
 import { useDownloads } from "@/stores/downloads";
 import { useMail } from "@/stores/mail";
@@ -28,6 +29,10 @@ const RAIL_PX = 52;
 
 function useTheme() {
   const theme = useSettings((s) => s.theme);
+  useEffect(() => {
+    // Mails ask the window for light or dark, so it follows the app's choice, not just Windows.
+    if (isTauri) void getCurrentWindow().setTheme(theme === "system" ? null : theme).catch(() => {});
+  }, [theme]);
   useEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const apply = () => {
