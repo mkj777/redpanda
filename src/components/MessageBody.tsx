@@ -65,7 +65,7 @@ export function useTheme() {
  * In dark mode the mail sits on the pane's own colour, so it needs no padding and lines up with
  * the header above; on white it keeps some room to the edge. */
 function srcdoc(html: string, allowRemote: boolean, t: Theme) {
-  const img = allowRemote ? "data: https: http:" : "data:";
+  const img = allowRemote ? "data: https: http: rpimg:" : "data:";
   const csp = `default-src 'none'; img-src ${img}; style-src 'unsafe-inline'; font-src data:${allowRemote ? " https:" : ""}`;
   return `<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${csp}">
