@@ -4,7 +4,7 @@
 
 A minimal mail client that puts Gmail, Outlook/Microsoft 365 and any IMAP mailbox in one quiet window.
 
-<!-- TODO: screenshot of the main window -->
+<p align="center"><img src="docs/screenshot.png" width="860" alt="redpanda showing a mailbox with sample mail"></p>
 
 ## Features
 
