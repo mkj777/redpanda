@@ -125,6 +125,17 @@ pub fn system_theme() -> &'static str {
             return "dark";
         }
     }
+    #[cfg(target_os = "macos")]
+    {
+        // The key only exists in dark mode.
+        let dark = std::process::Command::new("defaults")
+            .args(["read", "-g", "AppleInterfaceStyle"])
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "Dark");
+        if dark {
+            return "dark";
+        }
+    }
     "light"
 }
 

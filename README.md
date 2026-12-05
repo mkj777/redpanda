@@ -2,7 +2,7 @@
 
 # redpanda
 
-A minimal desktop mail client for Windows. Gmail, Outlook/Microsoft 365 and any IMAP/SMTP mailbox in one window, built with Tauri and Rust.
+A minimal desktop mail client for Windows and macOS. Gmail, Outlook/Microsoft 365 and any IMAP/SMTP mailbox in one window, built with Tauri and Rust.
 
 > Status: early. It works day to day for its author, but expect rough edges. See the [roadmap](docs/PLAN.md).
 
@@ -39,6 +39,10 @@ The tools: `list_accounts`, `list_folders`, `list_messages`, `search_messages`, 
 The server listens on `127.0.0.1` only, needs the key shown in the settings, and only runs while redpanda does (also in the notification area). Details in [ADR 0008](docs/adr/0008-mcp-server.md) and, for Claude Desktop, [ADR 0010](docs/adr/0010-claude-desktop-bridge.md).
 
 ## Install
+
+**macOS** (11 or newer, Apple Silicon and Intel): download `redpanda_x.y.z_universal.dmg` from [Releases](https://github.com/mkj777/redpanda/releases), drag redpanda to Applications and start it from there. The app is signed and notarized by Apple. Updates work like on Windows, but only from Applications, not from the mounted disk image. Not available on macOS yet: dragging attachments out of the window and registering as the default mail app.
+
+**Windows:**
 
 Download `redpanda_x.y.z_x64-setup.exe` from [Releases](https://github.com/mkj777/redpanda/releases) and run it. It installs for your user only and needs no administrator rights. The installer isn't code-signed yet, so Windows SmartScreen may warn first: choose **More info** and then **Run anyway**.
 

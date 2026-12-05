@@ -10,6 +10,9 @@ const GLYPH = { minimize: "\uE921", maximize: "\uE922", restore: "\uE923", close
 
 const appWindow = () => getCurrentWindow();
 
+/** macOS draws its own traffic lights over the overlay title bar, so the caption buttons stay away. */
+const isMac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
+
 interface CaptionButtonProps {
   label: string;
   glyph: string;
@@ -69,7 +72,7 @@ export function TitleBar() {
   // Tells the native snap layout overlay where the maximize button is.
   useLayoutEffect(() => {
     const el = maxRef.current;
-    if (!el || !isTauri) return;
+    if (!el || !isTauri || isMac) return;
     const report = () => {
       const r = el.getBoundingClientRect();
       void api.setMaximizeRect({
@@ -99,18 +102,19 @@ export function TitleBar() {
       data-inactive={focused ? undefined : ""}
       className="group relative z-[45] flex h-8 shrink-0 items-center border-b border-line bg-sidebar"
     >
-      <div className="drag h-full flex-1" />
+      {isMac && <div className="h-full w-[78px] shrink-0" />}
+      <div data-tauri-drag-region className="drag h-full flex-1" />
       <div className="no-drag flex h-full">
         <DownloadsButton />
-        <CaptionButton label={t("window.minimize")} glyph={GLYPH.minimize} onClick={run((w) => w.minimize())} />
-        <CaptionButton
+        {!isMac && <CaptionButton label={t("window.minimize")} glyph={GLYPH.minimize} onClick={run((w) => w.minimize())} />}
+        {!isMac && <CaptionButton
           ref={maxRef}
           label={maximized ? t("window.restore") : t("window.maximize")}
           glyph={maximized ? GLYPH.restore : GLYPH.maximize}
           state={maxState}
           onClick={run((w) => w.toggleMaximize())}
-        />
-        <CaptionButton close label={t("window.close")} glyph={GLYPH.close} onClick={run((w) => w.close())} />
+        />}
+        {!isMac && <CaptionButton close label={t("window.close")} glyph={GLYPH.close} onClick={run((w) => w.close())} />}
       </div>
     </header>
   );
