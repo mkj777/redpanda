@@ -9,7 +9,23 @@ permissions:
   contents: write
 
 jobs:
+  # One draft for both builds, so latest.json ends up with every platform in one file.
+  draft:
+    runs-on: ubuntu-latest
+    outputs:
+      id: ${{ steps.create.outputs.id }}
+    steps:
+      - id: create
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          id=$(gh api repos/${{ github.repository }}/releases \
+            -f tag_name=${{ github.ref_name }} -f name="redpanda ${{ github.ref_name }}" \
+            -F draft=true --jq .id)
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
   windows:
+    needs: draft
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,9 +50,46 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: redpanda ${{ github.ref_name }}
-          releaseDraft: true
-          prerelease: false
+          releaseId: ${{ needs.draft.outputs.id }}
           # latest.json points the updater at the NSIS installer.
           updaterJsonPreferNsis: true
+
+  macos:
+    needs: draft
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: pnpm install --frozen-lockfile
+      - name: Write the App Store Connect key for notarization
+        env:
+          KEY: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: printf '%s' "$KEY" > "$RUNNER_TEMP/AuthKey.p8"
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REDPANDA_GOOGLE_CLIENT_ID: ${{ secrets.REDPANDA_GOOGLE_CLIENT_ID }}
+          REDPANDA_GOOGLE_CLIENT_SECRET: ${{ secrets.REDPANDA_GOOGLE_CLIENT_SECRET }}
+          REDPANDA_MICROSOFT_CLIENT_ID: ${{ secrets.REDPANDA_MICROSOFT_CLIENT_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+          # Developer ID signing and notarization, done by the Tauri bundler.
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_PATH: ${{ runner.temp }}/AuthKey.p8
+        with:
+          releaseId: ${{ needs.draft.outputs.id }}
+          args: --target universal-apple-darwin

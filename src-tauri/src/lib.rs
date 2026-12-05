@@ -315,8 +315,15 @@ pub fn run() {
             commands::mcp_connect_claude_desktop,
             commands::mcp_command_line,
         ])
-        .run(context)
-        .expect("error while running redpanda");
+        .build(context)
+        .expect("error while building redpanda")
+        .run(|_app, _event| {
+            // A click on the Dock icon brings the window back from the menu bar.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                tray::show_main(_app);
+            }
+        });
 }
 
 #[cfg(test)]
