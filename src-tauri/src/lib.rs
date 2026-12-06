@@ -51,6 +51,36 @@ pub(crate) fn window_state_flags() -> StateFlags {
     StateFlags::all() - StateFlags::DECORATIONS - StateFlags::VISIBLE
 }
 
+/// A local address of the app itself (`tauri.localhost`, the dev server), as opposed to a link.
+fn is_app_url(url: &tauri::Url) -> bool {
+    matches!(url.host_str(), Some(h) if h == "localhost" || h.ends_with(".localhost"))
+}
+
+/// WebKit runs no event listener inside the mail's frame, which may run no scripts, so a click
+/// on a link there never reaches the page's handler as it does in WebView2: the frame starts
+/// loading the address instead. Such loads go to the browser, or to the composer for `mailto:`,
+/// and are stopped.
+fn external_links<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::new("external-links")
+        .on_navigation(|webview, url| match url.scheme() {
+            "http" | "https" if !is_app_url(url) => {
+                use tauri_plugin_opener::OpenerExt;
+                if let Err(e) = webview.app_handle().opener().open_url(url.as_str(), None::<&str>) {
+                    tracing::warn!("could not open a link: {e}");
+                }
+                false
+            }
+            "mailto" => {
+                if let Some(m) = default_mail::from_args([url.as_str()]) {
+                    let _ = webview.app_handle().emit("ui:mailto", m);
+                }
+                false
+            }
+            _ => true,
+        })
+        .build()
+}
+
 pub(crate) struct PendingMailto(pub std::sync::Mutex<Option<default_mail::Mailto>>);
 
 /// Passed by the Windows autostart entry.
@@ -174,6 +204,7 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_opener::init())
+        .plugin(external_links())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(

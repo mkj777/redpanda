@@ -227,7 +227,7 @@ export function HtmlBody({
       key={chosen ?? "sent"}
       ref={ref}
       title="message"
-      sandbox="allow-same-origin"
+      sandbox="allow-same-origin allow-top-navigation-to-custom-protocols"
       srcDoc={doc}
       style={{ height, background: theme.canvas }}
       className="block w-full rounded-md bg-[var(--mail-bg)]"
