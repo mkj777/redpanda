@@ -364,6 +364,9 @@ export function ReadingPane() {
 
 function Conversation({ summary }: { summary: MessageSummary }) {
   const { t } = useTranslation();
+  // With rows selected the keys act on those, not on the open mail these buttons are for.
+  const picking = useMail((s) => s.picked.length > 0);
+  const key = (k: string) => (picking ? undefined : k);
   const threads = useSettings((s) => s.threads);
   const autoLoad = useSettings((s) => s.autoLoadImages);
   // In the unread view a read message drops out of the list, so it is only marked once the user moves on.
@@ -460,20 +463,20 @@ function Conversation({ summary }: { summary: MessageSummary }) {
   return (
     <section className="flex h-full flex-col bg-bg">
       <div className="flex h-12 shrink-0 items-center gap-0.5 border-b border-line bg-surface px-2">
-        <IconButton label={t("action.reply")} shortcut="R" onClick={() => reply("reply", latest)}>
+        <IconButton label={t("action.reply")} shortcut={key("R")} onClick={() => reply("reply", latest)}>
           <Reply size={16} />
         </IconButton>
-        <IconButton label={t("action.replyAll")} shortcut="A" onClick={() => reply("replyAll", latest)}>
+        <IconButton label={t("action.replyAll")} shortcut={key("A")} onClick={() => reply("replyAll", latest)}>
           <ReplyAll size={16} />
         </IconButton>
-        <IconButton label={t("action.forward")} shortcut="F" onClick={() => reply("forward", latest)}>
+        <IconButton label={t("action.forward")} shortcut={key("F")} onClick={() => reply("forward", latest)}>
           <Forward size={16} />
         </IconButton>
         <span className="mx-1.5 h-5 w-px bg-line" />
-        <IconButton label={t("action.archive")} shortcut="E" onClick={() => archive([summary])}>
+        <IconButton label={t("action.archive")} shortcut={key("E")} onClick={() => archive([summary])}>
           <Archive size={16} />
         </IconButton>
-        <IconButton label={t("action.delete")} shortcut="#" onClick={() => remove([summary])}>
+        <IconButton label={t("action.delete")} shortcut={key("#")} onClick={() => remove([summary])}>
           <Trash2 size={16} />
         </IconButton>
         <MoveMenu summary={summary} />
@@ -484,13 +487,13 @@ function Conversation({ summary }: { summary: MessageSummary }) {
         )}
         <IconButton
           label={summary.flagged ? t("action.unstar") : t("action.star")}
-          shortcut="S"
+          shortcut={key("S")}
           active={summary.flagged}
           onClick={() => toggleFlagged([summary])}
         >
           <Star size={16} className={cn(summary.flagged && "fill-accent")} />
         </IconButton>
-        <IconButton label={summary.seen ? t("action.markUnread") : t("action.markRead")} shortcut="U" onClick={() => toggleSeen([summary])}>
+        <IconButton label={summary.seen ? t("action.markUnread") : t("action.markRead")} shortcut={key("U")} onClick={() => toggleSeen([summary])}>
           <Mail size={16} />
         </IconButton>
         <IconButton

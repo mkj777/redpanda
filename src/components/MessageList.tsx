@@ -1,6 +1,6 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Archive, MailOpen, Mail, Paperclip, Search, Star, Trash2, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { api, type Draft, type MessageSummary, type UnifiedView } from "@/lib/ipc";
 import { cn, displayName, listDate } from "@/lib/format";
@@ -8,7 +8,7 @@ import { archive, remove, toggleSeen } from "@/lib/actions";
 import { keepScroll, keptScroll, useKeptScroll, viewKey } from "@/lib/scrollMemory";
 import { useMail } from "@/stores/mail";
 import { useUi } from "@/stores/ui";
-import { MessageContextMenu } from "./MessageMenu";
+import { MessageContextMenu, useRowTargets } from "./MessageMenu";
 import { folderLabel } from "./Sidebar";
 import { SubscriptionList } from "./Subscriptions";
 import { IconButton, Spinner } from "./ui";
@@ -60,13 +60,16 @@ function MessageRow({
   selected: boolean;
   showAccount: boolean;
   showRecipient: boolean;
-  onSelect: () => void;
+  onSelect: (e: MouseEvent) => void;
 }) {
   const { t, i18n } = useTranslation();
   const color = useMail((s) => s.accounts.find((a) => a.id === m.accountId)?.color);
   const who = showRecipient
     ? `${t("list.toPrefix")} ${m.to.map(displayName).join(", ") || t("list.noRecipient")}`
     : displayName(m.from) || t("list.unknownSender");
+  // The hover buttons of a selected row act on the whole selection.
+  const targets = useRowTargets(m);
+  const allSeen = targets.every((x) => x.seen);
   return (
     <MessageContextMenu m={m}>
       <div
@@ -74,7 +77,7 @@ function MessageRow({
         aria-selected={selected}
         onClick={onSelect}
         className={cn(
-          "group relative flex h-full cursor-default flex-col justify-center gap-0.5 border-b border-line px-4",
+          "group relative flex h-full cursor-default select-none flex-col justify-center gap-0.5 border-b border-line px-4",
           selected ? "bg-selected" : "hover:bg-hover data-[state=open]:bg-hover",
         )}
       >
@@ -98,14 +101,14 @@ function MessageRow({
           className="absolute right-2 top-1.5 hidden items-center rounded-md border border-line bg-surface group-hover:flex"
           onClick={(e) => e.stopPropagation()}
         >
-          <IconButton label={t("action.archive")} className="size-7" onClick={() => archive([m])}>
+          <IconButton label={t("action.archive")} className="size-7" onClick={() => archive(targets)}>
             <Archive size={14} />
           </IconButton>
-          <IconButton label={t("action.delete")} className="size-7" onClick={() => remove([m])}>
+          <IconButton label={t("action.delete")} className="size-7" onClick={() => remove(targets)}>
             <Trash2 size={14} />
           </IconButton>
-          <IconButton label={m.seen ? t("action.markUnread") : t("action.markRead")} className="size-7" onClick={() => toggleSeen([m])}>
-            {m.seen ? <Mail size={14} /> : <MailOpen size={14} />}
+          <IconButton label={allSeen ? t("action.markUnread") : t("action.markRead")} className="size-7" onClick={() => toggleSeen(targets)}>
+            {allSeen ? <Mail size={14} /> : <MailOpen size={14} />}
           </IconButton>
         </div>
       </div>
@@ -159,7 +162,7 @@ function Empty({ text }: { text: string }) {
 /** The rows of one view, virtualized. */
 function MessageRows({ title, showAccount, showRecipient }: { title: string; showAccount: boolean; showRecipient: boolean }) {
   const { t } = useTranslation();
-  const { view, messages, hasMore, serverHasOlder, loading, loadingOlder, selectedId, select, loadMore } = useMail();
+  const { view, messages, hasMore, serverHasOlder, loading, loadingOlder, selectedId, picked, select, togglePick, pickRange, loadMore } = useMail();
   const parentRef = useRef<HTMLDivElement>(null);
 
   const virtualizer = useVirtualizer({
@@ -188,6 +191,7 @@ function MessageRows({ title, showAccount, showRecipient }: { title: string; sho
       onScroll={(e) => keepScroll(view, e.currentTarget.scrollTop, messages.length)}
       role="listbox"
       aria-label={title}
+      aria-multiselectable
       className="min-h-0 flex-1 overflow-y-auto"
     >
       <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
@@ -200,10 +204,14 @@ function MessageRows({ title, showAccount, showRecipient }: { title: string; sho
             >
               <MessageRow
                 m={m}
-                selected={m.id === selectedId}
+                selected={picked.length ? picked.includes(m.id) : m.id === selectedId}
                 showAccount={showAccount}
                 showRecipient={showRecipient}
-                onSelect={() => select(m.id)}
+                onSelect={(e) => {
+                  if (e.shiftKey) pickRange(m.id, e.ctrlKey || e.metaKey);
+                  else if (e.ctrlKey || e.metaKey) togglePick(m.id);
+                  else select(m.id);
+                }}
               />
             </div>
           );

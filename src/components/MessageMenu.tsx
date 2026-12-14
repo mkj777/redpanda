@@ -18,7 +18,7 @@ import { useTranslation } from "react-i18next";
 import { useShallow } from "zustand/react/shallow";
 import type { MessageSummary } from "@/lib/ipc";
 import { cn } from "@/lib/format";
-import { archive, markJunk, moveTo, remove, reply, spamAction, toggleFlagged, toggleSeen } from "@/lib/actions";
+import { archive, markJunk, moveTo, remove, reply, setFlagged, setSeen, spamAction } from "@/lib/actions";
 import { useMail } from "@/stores/mail";
 import { folderLabel } from "./Sidebar";
 
@@ -39,10 +39,15 @@ function Separator() {
   return <Ctx.Separator className="-mx-1 my-1 h-px bg-line" />;
 }
 
-function MoveSub({ m }: { m: MessageSummary }) {
+/** Folders belong to one account, so mails of several accounts cannot be moved together. */
+function MoveSub({ msgs }: { msgs: MessageSummary[] }) {
   const { t } = useTranslation();
   const folders = useMail(
-    useShallow((s) => s.folders.filter((f) => f.accountId === m.accountId && f.id !== m.folderId)),
+    useShallow((s) =>
+      msgs.every((m) => m.accountId === msgs[0].accountId)
+        ? s.folders.filter((f) => f.accountId === msgs[0].accountId && msgs.some((m) => m.folderId !== f.id))
+        : [],
+    ),
   );
   if (!folders.length) return null;
   return (
@@ -59,7 +64,7 @@ function MoveSub({ m }: { m: MessageSummary }) {
           {folders.map((f) => (
             <Ctx.Item
               key={f.id}
-              onSelect={() => moveTo([m], f.id)}
+              onSelect={() => moveTo(msgs, f.id)}
               style={{ paddingLeft: 8 + f.depth * 12 }}
               className={cn(row, "pr-3")}
             >
@@ -72,43 +77,78 @@ function MoveSub({ m }: { m: MessageSummary }) {
   );
 }
 
+/** What an action on this row applies to: every selected mail if it is one of several, else
+ * the row alone. */
+export function useRowTargets(m: MessageSummary) {
+  return useMail(
+    useShallow((s) => {
+      if (s.picked.length < 2 || !s.picked.includes(m.id)) return [m];
+      // Every row runs this on each store change, so no list search per mail.
+      const picked = new Set(s.picked);
+      return s.messages.filter((x) => picked.has(x.id));
+    }),
+  );
+}
+
 /** The right-click menu of a message in the list. It acts on the message clicked, which need
- * not be the one that is open. */
+ * not be the one that is open, or on all selected ones if it is one of several. */
 export function MessageContextMenu({ m, children }: { m: MessageSummary; children: ReactNode }) {
   const { t } = useTranslation();
-  const role = useMail((s) => s.folders.find((f) => f.id === m.folderId)?.role);
-  const spam = spamAction(role);
+  const clearPicked = useMail((s) => s.clearPicked);
+  const msgs = useRowTargets(m);
+  // The one spam action all of them offer, if they agree.
+  const spam = useMail((s) => {
+    const actions = new Set(msgs.map((x) => spamAction(s.folders.find((f) => f.id === x.folderId)?.role)));
+    return actions.size === 1 ? [...actions][0] : null;
+  });
   return (
     // Not modal, so a right-click on another message opens its menu straight away.
-    <Ctx.Root modal={false}>
+    <Ctx.Root
+      modal={false}
+      onOpenChange={(open) => {
+        // A right click outside the selection is about that row alone, so the selection goes.
+        if (open && !useMail.getState().picked.includes(m.id)) clearPicked();
+      }}
+    >
       <Ctx.Trigger asChild>{children}</Ctx.Trigger>
       <Ctx.Portal>
         <Ctx.Content collisionPadding={8} className={panel}>
-          <Item icon={<Reply size={14} />} label={t("action.reply")} onSelect={() => reply("reply", m)} />
-          <Item icon={<ReplyAll size={14} />} label={t("action.replyAll")} onSelect={() => reply("replyAll", m)} />
-          <Item icon={<Forward size={14} />} label={t("action.forward")} onSelect={() => reply("forward", m)} />
+          {msgs.length === 1 && (
+            <>
+              <Item icon={<Reply size={14} />} label={t("action.reply")} onSelect={() => reply("reply", m)} />
+              <Item icon={<ReplyAll size={14} />} label={t("action.replyAll")} onSelect={() => reply("replyAll", m)} />
+              <Item icon={<Forward size={14} />} label={t("action.forward")} onSelect={() => reply("forward", m)} />
+              <Separator />
+            </>
+          )}
+          {/* Both directions where the selection is mixed. */}
+          {msgs.some((x) => !x.seen) && (
+            <Item icon={<MailOpen size={14} />} label={t("action.markRead")} onSelect={() => setSeen(msgs, true)} />
+          )}
+          {msgs.some((x) => x.seen) && (
+            <Item icon={<Mail size={14} />} label={t("action.markUnread")} onSelect={() => setSeen(msgs, false)} />
+          )}
+          {msgs.some((x) => !x.flagged) && (
+            <Item icon={<Star size={14} />} label={t("action.star")} onSelect={() => setFlagged(msgs, true)} />
+          )}
+          {msgs.some((x) => x.flagged) && (
+            <Item
+              icon={<Star size={14} className="fill-current" />}
+              label={t("action.unstar")}
+              onSelect={() => setFlagged(msgs, false)}
+            />
+          )}
           <Separator />
-          <Item
-            icon={m.seen ? <Mail size={14} /> : <MailOpen size={14} />}
-            label={m.seen ? t("action.markUnread") : t("action.markRead")}
-            onSelect={() => toggleSeen([m])}
-          />
-          <Item
-            icon={<Star size={14} className={cn(m.flagged && "fill-current")} />}
-            label={m.flagged ? t("action.unstar") : t("action.star")}
-            onSelect={() => toggleFlagged([m])}
-          />
-          <Separator />
-          <Item icon={<Archive size={14} />} label={t("action.archive")} onSelect={() => archive([m])} />
-          <MoveSub m={m} />
+          <Item icon={<Archive size={14} />} label={t("action.archive")} onSelect={() => archive(msgs)} />
+          <MoveSub msgs={msgs} />
           {spam && (
             <Item
               icon={spam === "spam" ? <ShieldAlert size={14} /> : <ShieldCheck size={14} />}
               label={t(`action.${spam}`)}
-              onSelect={() => markJunk([m], spam === "spam")}
+              onSelect={() => markJunk(msgs, spam === "spam")}
             />
           )}
-          <Item icon={<Trash2 size={14} />} label={t("action.delete")} onSelect={() => remove([m])} />
+          <Item icon={<Trash2 size={14} />} label={t("action.delete")} onSelect={() => remove(msgs)} />
         </Ctx.Content>
       </Ctx.Portal>
     </Ctx.Root>

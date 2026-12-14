@@ -24,7 +24,10 @@ export function useShortcuts() {
       const ui = useUi.getState();
       if (ui.composer || ui.wizardOpen || ui.settingsOpen || ui.unsubscribe) return;
       const mail = useMail.getState();
-      const selected = mail.messages.find((m) => m.id === mail.selectedId);
+      const open = mail.messages.find((m) => m.id === mail.selectedId);
+      // Archive, delete, star and read apply to all selected, answering only to a single mail.
+      const targets = mail.picked.length ? mail.messages.filter((m) => mail.picked.includes(m.id)) : open ? [open] : [];
+      const selected = mail.picked.length > 1 ? undefined : targets[0];
       const handled = (() => {
         switch (e.key) {
           case "j":
@@ -45,29 +48,29 @@ export function useShortcuts() {
             mail.select(null);
             return true;
         }
-        if (!selected) return false;
+        if (!targets.length) return false;
         switch (e.key) {
           case "r":
-            void reply("reply", selected);
+            if (selected) void reply("reply", selected);
             return true;
           case "a":
-            void reply("replyAll", selected);
+            if (selected) void reply("replyAll", selected);
             return true;
           case "f":
-            void reply("forward", selected);
+            if (selected) void reply("forward", selected);
             return true;
           case "e":
-            void archive([selected]);
+            void archive(targets);
             return true;
           case "#":
           case "Delete":
-            void remove([selected]);
+            void remove(targets);
             return true;
           case "s":
-            void toggleFlagged([selected]);
+            void toggleFlagged(targets);
             return true;
           case "u":
-            void toggleSeen([selected]);
+            void toggleSeen(targets);
             return true;
         }
         return false;
