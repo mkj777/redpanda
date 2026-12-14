@@ -4,6 +4,7 @@ import {
   type Account,
   type Draft,
   type Folder,
+  type ListView,
   type MessageSummary,
   type Subscription,
   type SyncState,
@@ -32,6 +33,11 @@ interface MailState {
   /** A search is still waiting for the mail servers. */
   searchingServer: boolean;
   selectedId: number | null;
+  /** Rows picked with Ctrl or Shift click, the open one only if it is among them. Empty while
+   * just the open mail is selected. */
+  picked: number[];
+  /** Where a Shift click range starts, the open mail if null. */
+  anchorId: number | null;
   /** Newsletter senders, in the subscriptions view. */
   subscriptions: Subscription[];
   /** The selected sender there, see `subscriptionKey`. */
@@ -48,10 +54,29 @@ interface MailState {
   search: (query: string) => void;
   loadMore: () => Promise<void>;
   select: (id: number | null) => void;
+  /** Ctrl click: adds the row to the selection or takes it out, without opening it. */
+  togglePick: (id: number) => void;
+  /** Shift click: picks the rows from the anchor to this one, with `add` besides those picked. */
+  pickRange: (id: number, add: boolean) => void;
+  clearPicked: () => void;
   selectSub: (key: string | null) => void;
   selectRelative: (delta: number) => void;
   /** Removes rows from the list right away and moves the selection on. */
   dropFromList: (ids: number[]) => void;
+}
+
+/** As many rows as the backend hands out in one call. */
+const MAX_PAGE = 500;
+
+/** The first `count` rows of a view, however many calls that takes. */
+async function listRows(view: ListView, count: number, threads: boolean) {
+  let page = await api.listMessages(view, 0, Math.min(count, MAX_PAGE), threads);
+  while (page.hasMore && page.items.length > 0 && page.items.length < count) {
+    const next = await api.listMessages(view, page.items.length, Math.min(count - page.items.length, MAX_PAGE), threads);
+    if (!next.items.length) break;
+    page = { items: [...page.items, ...next.items], hasMore: next.hasMore };
+  }
+  return page;
 }
 
 const emptyCounts: UnifiedCounts = { inboxUnread: 0, unread: 0, starred: 0, drafts: 0 };
@@ -84,6 +109,8 @@ export const useMail = create<MailState>()((set, get) => ({
   loadingOlder: false,
   searchingServer: false,
   selectedId: null,
+  picked: [],
+  anchorId: null,
   subscriptions: [],
   selectedSub: null,
   revision: 0,
@@ -120,21 +147,29 @@ export const useMail = create<MailState>()((set, get) => ({
     const threads = useSettings.getState().threads && view.kind !== "search";
     // Coming back to a view, load as many rows as were there, to scroll as far down again.
     const limit = Math.max(PAGE, messages.length || (keptScroll(view)?.rows ?? 0));
-    const page = await api.listMessages(view, 0, limit, threads);
+    const page = await listRows(view, limit, threads);
     if (token !== listToken) return;
-    const { selectedId } = get();
-    let nextSelected = selectedId;
-    if (selectedId != null && !page.items.some((m) => m.id === selectedId)) {
-      // The selected row may now be represented by a newer message of the same thread.
-      const old = messages.find((m) => m.id === selectedId);
+    // More rows were loaded meanwhile: fetch again with them, or they and their selection go.
+    if (get().messages.length > limit) return get().refreshList();
+    const { selectedId, picked, anchorId } = get();
+    const listed = (id: number) => page.items.some((m) => m.id === id);
+    // A selected row may now be represented by a newer message of the same thread.
+    const follow = (id: number | null) => {
+      if (id == null || listed(id)) return id;
+      const old = messages.find((m) => m.id === id);
       const sameThread = old && page.items.find((m) => m.threadKey === old.threadKey && m.accountId === old.accountId);
-      nextSelected = sameThread ? sameThread.id : null;
-    }
+      return sameThread ? sameThread.id : null;
+    };
+    // Without threads every mail has its own row, so a picked one that is gone must not bring
+    // in another that was never picked.
+    const followPick = (id: number | null) => (threads ? follow(id) : id != null && listed(id) ? id : null);
     set((s) => ({
       messages: page.items,
       hasMore: page.hasMore,
       loading: false,
-      selectedId: nextSelected,
+      selectedId: follow(selectedId),
+      picked: [...new Set(picked.map(followPick).filter((id) => id != null))],
+      anchorId: followPick(anchorId),
       revision: s.revision + 1,
     }));
   },
@@ -159,6 +194,8 @@ export const useMail = create<MailState>()((set, get) => ({
       serverHasOlder: true,
       loading: true,
       selectedId: null,
+      picked: [],
+      anchorId: null,
       selectedSub: null,
     });
     if (view.kind === "folder") void api.openFolder(view.folderId);
@@ -217,7 +254,29 @@ export const useMail = create<MailState>()((set, get) => ({
     }
   },
 
-  select: (selectedId) => set({ selectedId }),
+  select: (selectedId) => set({ selectedId, picked: [], anchorId: null }),
+
+  togglePick: (id) => {
+    const { picked, selectedId } = get();
+    const base = picked.length ? picked : selectedId != null ? [selectedId] : [];
+    const next = base.includes(id) ? base.filter((x) => x !== id) : [...base, id];
+    // Taking out the last one closes the open mail, which would count as selected otherwise.
+    set({ picked: next, anchorId: id, selectedId: next.length ? selectedId : null });
+  },
+
+  pickRange: (id, add) => {
+    const { messages, picked, selectedId, anchorId } = get();
+    const from = anchorId ?? selectedId ?? id;
+    const a = messages.findIndex((m) => m.id === from);
+    const b = messages.findIndex((m) => m.id === id);
+    if (b < 0) return;
+    const start = a < 0 ? b : a;
+    const range = messages.slice(Math.min(start, b), Math.max(start, b) + 1).map((m) => m.id);
+    const base = !add ? [] : picked.length ? picked : selectedId != null ? [selectedId] : [];
+    set({ picked: [...new Set([...base, ...range])], anchorId: messages[start].id });
+  },
+
+  clearPicked: () => set({ picked: [], anchorId: null }),
 
   selectSub: (selectedSub) => set({ selectedSub }),
 
@@ -226,11 +285,11 @@ export const useMail = create<MailState>()((set, get) => ({
     if (!messages.length) return;
     const i = messages.findIndex((m) => m.id === selectedId);
     const next = i < 0 ? 0 : Math.min(messages.length - 1, Math.max(0, i + delta));
-    set({ selectedId: messages[next].id });
+    set({ selectedId: messages[next].id, picked: [], anchorId: null });
   },
 
   dropFromList: (ids) => {
-    const { messages, selectedId } = get();
+    const { messages, selectedId, picked, anchorId } = get();
     const drop = new Set(ids);
     const remaining = messages.filter((m) => !drop.has(m.id));
     let nextSelected = selectedId;
@@ -240,7 +299,12 @@ export const useMail = create<MailState>()((set, get) => ({
       const before = messages.slice(0, i).reverse().find((m) => !drop.has(m.id));
       nextSelected = (after ?? before)?.id ?? null;
     }
-    set({ messages: remaining, selectedId: nextSelected });
+    set({
+      messages: remaining,
+      selectedId: nextSelected,
+      picked: picked.filter((id) => !drop.has(id)),
+      anchorId: anchorId != null && drop.has(anchorId) ? null : anchorId,
+    });
   },
 }));
 

@@ -57,9 +57,12 @@ export function rowView(): ListView | null {
   return view.kind === "folder" || view.kind === "unified" ? view : null;
 }
 
-export async function toggleSeen(msgs: MessageSummary[]) {
+export function toggleSeen(msgs: MessageSummary[]) {
+  return setSeen(msgs, !msgs.every((m) => m.seen));
+}
+
+export async function setSeen(msgs: MessageSummary[], value: boolean) {
   if (!msgs.length) return;
-  const value = !msgs.every((m) => m.seen);
   try {
     await api.setFlags(
       msgs.map((m) => m.id),
@@ -82,9 +85,12 @@ export async function markSeen(m: MessageSummary) {
   }
 }
 
-export async function toggleFlagged(msgs: MessageSummary[]) {
+export function toggleFlagged(msgs: MessageSummary[]) {
+  return setFlagged(msgs, !msgs.every((m) => m.flagged));
+}
+
+export async function setFlagged(msgs: MessageSummary[], value: boolean) {
   if (!msgs.length) return;
-  const value = !msgs.every((m) => m.flagged);
   try {
     // A conversation row shows a star when any of its mails has one, so removing it clears them
     // all; a new star goes on the mail itself.
@@ -104,12 +110,20 @@ export async function archive(msgs: MessageSummary[]) {
   const ids = msgs.map((m) => m.id);
   try {
     await api.archiveMessages(ids, threadsFor());
-    useMail.getState().dropFromList(ids);
+    // Mails of a selection that already lie in an archive did not move, their rows stay.
+    const archives = new Set(useMail.getState().folders.filter((f) => f.role === "archive").map((f) => f.id));
+    useMail.getState().dropFromList(msgs.filter((m) => !archives.has(m.folderId)).map((m) => m.id));
     useUi.getState().toast(i18n.t("toast.archived", { count: ids.length }));
   } catch (e) {
     const err = toAppError(e);
     if (err.code === "no_archive_folder") {
-      const accountId = msgs[0].accountId;
+      const { accounts, folders } = useMail.getState();
+      const lacking = msgs.find(
+        (m) =>
+          !accounts.find((a) => a.id === m.accountId)?.isGmail &&
+          !folders.some((f) => f.accountId === m.accountId && f.role === "archive"),
+      );
+      const accountId = (lacking ?? msgs[0]).accountId;
       useUi.getState().toast(i18n.t("archive.missing"), "info", {
         label: i18n.t("archive.create"),
         run: async () => {
@@ -163,7 +177,8 @@ export async function moveTo(msgs: MessageSummary[], folderId: number) {
   const ids = msgs.map((m) => m.id);
   try {
     await api.moveMessages(ids, folderId, threadsFor());
-    useMail.getState().dropFromList(ids);
+    // Mails of a selection that already lie in the target did not move, their rows stay.
+    useMail.getState().dropFromList(msgs.filter((m) => m.folderId !== folderId).map((m) => m.id));
   } catch (e) {
     reportError(e);
   }
