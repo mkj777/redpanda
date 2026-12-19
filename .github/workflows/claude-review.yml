@@ -66,16 +66,19 @@ jobs:
         run: |
           set -o pipefail
           rm -rf .claude-review && mkdir .claude-review
+          # The unfiltered comments hold text of anyone, so the model must not find them in the checkout.
+          raw=$(mktemp -d)
+          trap 'rm -rf "$raw"' EXIT
           fetch() { gh api --paginate "repos/$GITHUB_REPOSITORY/$1" | jq -s 'add // []'; }
-          fetch "pulls/$PR/reviews" > .claude-review/reviews.json
-          fetch "pulls/$PR/comments" > .claude-review/threads.json
-          fetch "issues/$PR/comments" > .claude-review/issue.json
+          fetch "pulls/$PR/reviews" > "$raw/reviews.json"
+          fetch "pulls/$PR/comments" > "$raw/threads.json"
+          fetch "issues/$PR/comments" > "$raw/issue.json"
           jq -r '.[] | select(.user.login == env.OWNER or .user.login == "github-actions[bot]")
             | "\(.path // "general"):\(.line // "") \(.user.login): \(.body)"' \
-            .claude-review/threads.json .claude-review/reviews.json .claude-review/issue.json \
+            "$raw/threads.json" "$raw/reviews.json" "$raw/issue.json" \
             > .claude-review/comments.txt
           # Blockers that no later review closed, with the replies of the owner and the bot in their threads.
-          jq --arg owner "$OWNER" --slurpfile threads .claude-review/threads.json '
+          jq --arg owner "$OWNER" --slurpfile threads "$raw/threads.json" '
             def state: (.body // "") | [match("<!-- claude-review:(?<j>\\{[^\\n]*\\}) -->"; "g").captures[0].string]
               | last | if . == null then null else (fromjson? // null) end;
             [.[] | select(.user.login == "github-actions[bot]") | state | select(. != null and .v == 1)] as $states
@@ -91,7 +94,7 @@ jobs:
                           [$all[] | select(.in_reply_to_id == $root.id
                               and (.user.login == $owner or .user.login == "github-actions[bot]"))
                             | {user: .user.login, body: (.body[0:2000])}] end)})
-          ' .claude-review/reviews.json > .claude-review/open.json
+          ' "$raw/reviews.json" > .claude-review/open.json
           echo "Open blockers from earlier reviews: $(jq length .claude-review/open.json)"
 
       - id: review
@@ -190,11 +193,25 @@ jobs:
                plain: {commit_id: $sha, event: "COMMENT",
                  body: ([(.summary | clean), $verdict]
                    + [$found[] | "- \(tag) `\(.path):\(.line)` \(.body | clean)"]
-                   + ["<!-- claude-review:\($marker) -->"] | join("\n\n"))}}
+                   + ["<!-- claude-review:\($marker) -->"] | join("\n\n"))},
+               threads: [$found[] | select(.severity == "blocker") | {commit_id: $sha, path, line, side: "RIGHT",
+                 body: "\(tag) \(.body | clean)\n\n<!-- claude-review-finding:\(.id) -->"}]}
           ' <<< "$RESULT" > .claude-review/publish.json
           post() { jq -c "$1" .claude-review/publish.json | gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" --input - > /dev/null; }
-          # Publishes the findings in the review body if the inline review is rejected.
-          post .inline || post .plain || not_run publish-failed
+          comment() { gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/comments" --input - > /dev/null; }
+          # A blocker needs a thread for a written answer: at its line, or at the file if the line is not in the diff.
+          threads() {
+            jq -c '.threads[]' .claude-review/publish.json | while read -r thread; do
+              comment <<< "$thread" \
+                || jq -c 'del(.line, .side) + {subject_type: "file"}' <<< "$thread" | comment \
+                || echo "::warning title=claude-review::A blocker has no thread, its file is not in the diff."
+            done
+          }
+          # GitHub rejects the whole inline review for one wrong line; then the findings go into the review body.
+          if ! post .inline; then
+            post .plain || not_run publish-failed
+            threads
+          fi
           {
             echo "state=$(jq -r .state .claude-review/publish.json)"
             echo "blockers=$(jq -r .blockers .claude-review/publish.json)"
