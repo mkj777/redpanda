@@ -38,35 +38,28 @@ jobs:
         id: scope
         if: env.HAS_TOKEN == 'true'
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTION: ${{ github.event.action }}
-          BEFORE: ${{ github.event.before }}
-          AFTER: ${{ github.event.after }}
+          PR: ${{ github.event.pull_request.number }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          if [ "$ACTION" = "synchronize" ] \
-            && [ -n "$BEFORE" ] \
-            && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] \
-            && git cat-file -e "$BEFORE^{commit}" 2>/dev/null \
-            && git merge-base --is-ancestor "$BEFORE" "$AFTER"; then
-            {
-              echo "model=claude-haiku-5-5"
-              echo "mode=incremental"
-              echo "range=$BEFORE..$AFTER"
-            } >> "$GITHUB_OUTPUT"
-          elif [ "$ACTION" = "synchronize" ]; then
-            {
-              echo "model=claude-haiku-5-5"
-              echo "mode=full"
-              echo "range=$BASE...$HEAD"
-            } >> "$GITHUB_OUTPUT"
-          else
-            {
-              echo "model=claude-sonnet-5-5"
-              echo "mode=full"
-              echo "range=$BASE...$HEAD"
-            } >> "$GITHUB_OUTPUT"
+          model=claude-sonnet-5-5 mode=full range="$BASE...$HEAD"
+          if [ "$ACTION" = "synchronize" ]; then
+            model=claude-haiku-5-5
+            # Start after the last published review, so that cancelled and failed runs leave no gap.
+            LAST=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" \
+              --jq '.[] | select(.user.login == "github-actions[bot]") | .commit_id' | tail -n 1)
+            if [ -n "$LAST" ] && [ "$LAST" != "$HEAD" ] \
+              && git merge-base --is-ancestor "$LAST" "$HEAD" 2>/dev/null; then
+              mode=incremental range="$LAST..$HEAD"
+            fi
           fi
+          {
+            echo "model=$model"
+            echo "mode=$mode"
+            echo "range=$range"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Collect earlier findings
         if: env.HAS_TOKEN == 'true'
@@ -80,6 +73,7 @@ jobs:
           filter='.[] | select(.user.login == env.OWNER or .user.login == "github-actions[bot]") | "\(.path // "general"):\(.line // "") \(.user.login): \(.body)"'
           {
             gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/comments" --jq "$filter"
+            gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" --jq "$filter"
             gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --jq "$filter"
           } > .claude-review/comments.txt
 
@@ -131,6 +125,7 @@ jobs:
           jq --arg sha "$HEAD" "$clean"'{commit_id: $sha, event: "COMMENT", body: (.summary | clean),
               comments: [.findings[] | {path, line, side: "RIGHT", body: (.body | clean)}]}' <<< "$RESULT" \
             | gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" --input - > /dev/null && exit 0
-          # GitHub rejects the whole review if one line is not part of the diff.
-          jq -r "$clean"'(.summary | clean), (.findings[] | "- `\(.path):\(.line)` \(.body | clean)")' <<< "$RESULT" \
-            | gh pr comment "$PR" -R "$GITHUB_REPOSITORY" --body-file -
+          # GitHub rejects the whole review if one line is not part of the diff; the findings then go into the body.
+          jq --arg sha "$HEAD" "$clean"'{commit_id: $sha, event: "COMMENT",
+              body: ([(.summary | clean)] + [.findings[] | "- `\(.path):\(.line)` \(.body | clean)"] | join("\n"))}' <<< "$RESULT" \
+            | gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" --input - > /dev/null
