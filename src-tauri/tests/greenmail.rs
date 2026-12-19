@@ -181,6 +181,10 @@ async fn full_cycle() {
         .unwrap()
         .account;
 
+    // The tray count follows how the window counts: only a change asks for a new tooltip.
+    assert!(!app.set_threads(true), "threads count by default");
+    assert!(app.set_threads(false));
+    assert!(!app.set_threads(false));
     // Folders appear after the first sync.
     let folders = eventually("folders", || {
         let f = app.list_folders(false).unwrap().folders;

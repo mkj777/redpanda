@@ -453,8 +453,9 @@ impl App {
     // -----------------------------------------------------------------------------------------
     // Folders and messages
 
-    pub fn set_threads(&self, threads: bool) {
-        self.threads.store(threads, Ordering::Relaxed);
+    /// Remembers how the window counts. True if that changed, so the tray count is stale.
+    pub fn set_threads(&self, threads: bool) -> bool {
+        self.threads.swap(threads, Ordering::Relaxed) != threads
     }
 
     pub fn list_folders(&self, threads: bool) -> Result<FolderList> {
