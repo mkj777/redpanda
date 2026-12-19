@@ -1317,7 +1317,7 @@ const SETTING_AUTOSTART: &str = "autostart";
 const SETTING_ASK_DEFAULT_MAIL: &str = "ask_default_mail";
 const SETTING_HTML_VERSION: &str = "html_version";
 /// Raise when the sanitizer changes its output, so stored bodies get cleaned again.
-const HTML_VERSION: &str = "3";
+const HTML_VERSION: &str = "4";
 const SETTING_PREVIEW_VERSION: &str = "preview_version";
 /// Raise when `clean_preview` changes its output, so stored previews are built again.
 const PREVIEW_VERSION: &str = "4";

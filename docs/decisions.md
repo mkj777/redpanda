@@ -3,3 +3,4 @@
 One line per decision, with date.
 
 - 2026-12-05: macOS ships as a universal, Developer ID signed and notarized DMG built by the tag workflow, with an overlay title bar, the Keychain for the master key and the same signed updater as Windows.
+- 2026-12-19: Links in mails that name a domain without a scheme (`example.com/path`, `//host`) get `https://` from the sanitizer, because a mail has no base address and the reading pane opens only links with a scheme.
