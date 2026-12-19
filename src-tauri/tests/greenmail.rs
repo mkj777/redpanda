@@ -181,9 +181,13 @@ async fn full_cycle() {
         .unwrap()
         .account;
 
+    // The tray count follows how the window counts: only a change asks for a new tooltip.
+    assert!(!app.set_threads(true), "threads count by default");
+    assert!(app.set_threads(false));
+    assert!(!app.set_threads(false));
     // Folders appear after the first sync.
     let folders = eventually("folders", || {
-        let f = app.list_folders().unwrap().folders;
+        let f = app.list_folders(false).unwrap().folders;
         (f.len() >= 4).then_some(f)
     })
     .await;
@@ -783,7 +787,7 @@ async fn old_unread_outside_the_window() {
     };
     eventually("the old unread mail", || (unread(&app).len() == 3).then_some(())).await;
     assert_eq!(unread(&app), ["Mail 1", "Mail 2", "Mail 3"]);
-    let counts = app.list_folders().unwrap().unified;
+    let counts = app.list_folders(false).unwrap().unified;
     assert_eq!(counts.inbox_unread, 3);
     assert_eq!(counts.unread, 3);
     // After the newest 500 and the unread below them, the background loads the rest.
@@ -824,7 +828,7 @@ async fn old_unread_outside_the_window() {
 
     // Nothing is left to load, and the mail deleted elsewhere is gone here too.
     let inbox_id = app
-        .list_folders()
+        .list_folders(false)
         .unwrap()
         .folders
         .into_iter()

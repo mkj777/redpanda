@@ -319,7 +319,11 @@ export function SettingsDialog() {
                   ]}
                 />
               </Field>
-              <Switch checked={settings.threads} onChange={settings.setThreads} label={t("settings.threads")} />
+              <Switch checked={settings.threads} onChange={(v) => {
+                settings.setThreads(v);
+                // List and unread counts both depend on it.
+                void useMail.getState().refreshAll();
+              }} label={t("settings.threads")} />
               <Switch checked={settings.autoLoadImages} onChange={settings.setAutoLoadImages} label={t("settings.autoLoadImages")} />
               {appSettings && (
                 <>

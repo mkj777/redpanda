@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -112,6 +113,8 @@ pub struct App {
     oauth_cancel: Mutex<Option<oneshot::Sender<()>>>,
     /// What the last few searches in the search box found on the servers, newest last.
     server_hits: Mutex<Vec<(String, Vec<Hit>)>>,
+    /// Whether the window groups conversations, so the tray counts the same way.
+    threads: AtomicBool,
 }
 
 /// How long a search waits for the servers. A slow or offline account must not hold it up.
@@ -126,6 +129,7 @@ impl App {
             core,
             oauth_cancel: Mutex::new(None),
             server_hits: Mutex::new(Vec::new()),
+            threads: AtomicBool::new(true),
         }
     }
 
@@ -449,11 +453,16 @@ impl App {
     // -----------------------------------------------------------------------------------------
     // Folders and messages
 
-    pub fn list_folders(&self) -> Result<FolderList> {
+    /// Remembers how the window counts. True if that changed, so the tray count is stale.
+    pub fn set_threads(&self, threads: bool) -> bool {
+        self.threads.swap(threads, Ordering::Relaxed) != threads
+    }
+
+    pub fn list_folders(&self, threads: bool) -> Result<FolderList> {
         self.core.db.with(|c| {
             Ok(FolderList {
-                folders: queries::list_folders(c)?,
-                unified: queries::unified_counts(c)?,
+                folders: queries::list_folders(c, threads)?,
+                unified: queries::unified_counts(c, threads)?,
             })
         })
     }
@@ -1305,9 +1314,10 @@ impl App {
 
     /// Unread mail in all inboxes, for the tray tooltip.
     pub fn inbox_unread(&self) -> Result<i64> {
+        let threads = self.threads.load(Ordering::Relaxed);
         self.core
             .db
-            .with(|c| Ok(queries::unified_counts(c)?.inbox_unread))
+            .with(|c| Ok(queries::unified_counts(c, threads)?.inbox_unread))
     }
 }
 

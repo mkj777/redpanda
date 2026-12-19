@@ -71,8 +71,13 @@ pub fn remove_account(state: AppState<'_>, account_id: String) -> Result<()> {
 }
 
 #[tauri::command]
-pub fn list_folders(state: AppState<'_>) -> Result<FolderList> {
-    state.list_folders()
+pub fn list_folders(app: AppHandle, state: AppState<'_>, threads: bool) -> Result<FolderList> {
+    // Also true on the first call after start, when the saved setting differs from the default.
+    // The tooltip sends no event, so this cannot loop back into a refresh.
+    if state.set_threads(threads) {
+        crate::tray::update_tooltip(&app);
+    }
+    state.list_folders(threads)
 }
 
 #[tauri::command]
