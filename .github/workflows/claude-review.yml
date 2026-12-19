@@ -19,7 +19,7 @@ jobs:
       && github.event.pull_request.head.repo.full_name == github.repository
       && github.event.pull_request.user.type != 'Bot'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       HAS_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
     steps:
@@ -34,7 +34,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Choose model and range
+      - name: Choose range
         id: scope
         if: env.HAS_TOKEN == 'true'
         env:
@@ -44,9 +44,8 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          model=claude-sonnet-5-5 mode=full range="$BASE...$HEAD"
+          mode=full range="$BASE...$HEAD"
           if [ "$ACTION" = "synchronize" ]; then
-            model=claude-haiku-5-5
             # Start after the last published review, so that cancelled and failed runs leave no gap.
             LAST=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" \
               --jq '.[] | select(.user.login == "github-actions[bot]") | .commit_id' | tail -n 1)
@@ -56,7 +55,6 @@ jobs:
             fi
           fi
           {
-            echo "model=$model"
             echo "mode=$mode"
             echo "range=$range"
           } >> "$GITHUB_OUTPUT"
@@ -99,8 +97,9 @@ jobs:
             - Never add a signature, "Generated with Claude Code", links to a session or job, or any other advertising to the summary or a finding.
             - Do not change files.
           claude_args: |
-            --model ${{ steps.scope.outputs.model }}
-            --max-turns 30
+            --model claude-opus-5-5
+            --effort high
+            --max-turns 60
             --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
             --json-schema '{"type":"object","additionalProperties":false,"required":["summary","findings"],"properties":{"summary":{"type":"string"},"findings":{"type":"array","maxItems":20,"items":{"type":"object","additionalProperties":false,"required":["path","line","body"],"properties":{"path":{"type":"string"},"line":{"type":"integer","minimum":1},"body":{"type":"string"}}}}}}'
 
