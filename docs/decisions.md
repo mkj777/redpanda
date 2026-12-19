@@ -7,3 +7,4 @@ One line per decision, with date.
 - 2026-12-19: Unread counts in the sidebar and tray count rows as the list shows them, conversations when those are grouped, else mails; the MCP tools keep counting mails.
 - 2026-12-19: Pull requests get an advisory Claude review in CI (Sonnet when opened, Haiku per push; not for drafts, bots or forks); the model reads only the owner's and the bot's comments and has no write tool, a fixed step publishes its result.
 - 2026-12-19: Every Claude review in CI runs with Opus on high effort, the first one and each one after a push, without a special case; Sonnet and Haiku go. Thorough reviews save rounds, and one path is easier to understand.
+- 2026-12-19: The Claude review marks each finding as blocker or minor. Its job is red while a blocker is open, and also when the review could not run, with the reason; a blocker closes once a later review sees it fixed or agrees with a written answer in its thread.
