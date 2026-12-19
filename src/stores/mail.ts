@@ -120,7 +120,7 @@ export const useMail = create<MailState>()((set, get) => ({
   },
 
   refreshFolders: async () => {
-    const { folders, unified } = await api.listFolders();
+    const { folders, unified } = await api.listFolders(useSettings.getState().threads);
     set({ folders, unified });
   },
 

@@ -611,11 +611,15 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown>): Pr
     case "list_folders": {
       recount();
       const live = messages.filter((m) => !m.deleted);
+      // With conversations on, unread counts are of conversations, as in the list.
+      const rows = (mails: MockMessage[]) =>
+        args.threads ? new Set(mails.map((m) => `${m.accountId}:${m.threadKey}`)).size : mails.length;
+      for (const f of folders) f.unreadCount = rows(live.filter((m) => !m.seen && m.folderId === f.id));
       return {
         folders: structuredClone(folders.filter((f) => accounts.some((a) => a.id === f.accountId))),
         unified: {
           inboxUnread: folders.filter((f) => f.role === "inbox").reduce((n, f) => n + f.unreadCount, 0),
-          unread: live.filter((m) => !m.seen && visible(m)).length,
+          unread: rows(live.filter((m) => !m.seen && visible(m))),
           starred: live.filter((m) => m.flagged && visible(m)).length,
           drafts: drafts.length,
         },

@@ -257,7 +257,7 @@ export const api = {
   updateAccount: (accountId: string, displayName: string, color: string) =>
     call<void>("update_account", { accountId, displayName, color }),
   removeAccount: (accountId: string) => call<void>("remove_account", { accountId }),
-  listFolders: () => call<FolderList>("list_folders"),
+  listFolders: (threads: boolean) => call<FolderList>("list_folders", { threads }),
   listMessages: (view: ListView, offset: number, limit: number, threads: boolean) =>
     call<MessagePage>("list_messages", { view, offset, limit, threads }),
   openFolder: (folderId: number) => call<void>("open_folder", { folderId }),

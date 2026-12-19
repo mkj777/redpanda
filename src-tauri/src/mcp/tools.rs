@@ -328,7 +328,7 @@ impl MailTools {
     /// Folders and labels with their unread and total counts.
     #[tool(annotations(title = "List folders", read_only_hint = true))]
     fn list_folders(&self, Parameters(p): Parameters<ListFolders>) -> ToolResult {
-        let list = self.app.list_folders().map_err(err)?;
+        let list = self.app.list_folders(false).map_err(err)?;
         to_json(Value::Array(
             list.folders
                 .iter()

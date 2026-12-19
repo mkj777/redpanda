@@ -71,8 +71,9 @@ pub fn remove_account(state: AppState<'_>, account_id: String) -> Result<()> {
 }
 
 #[tauri::command]
-pub fn list_folders(state: AppState<'_>) -> Result<FolderList> {
-    state.list_folders()
+pub fn list_folders(state: AppState<'_>, threads: bool) -> Result<FolderList> {
+    state.set_threads(threads);
+    state.list_folders(threads)
 }
 
 #[tauri::command]

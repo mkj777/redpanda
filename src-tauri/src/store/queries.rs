@@ -371,9 +371,30 @@ pub fn adjust_unread(c: &Connection, folder_id: i64, delta: i64) -> Result<()> {
     Ok(())
 }
 
-pub fn list_folders(c: &Connection) -> Result<Vec<Folder>> {
-    let mut stmt = c.prepare(
-        "SELECT f.id, f.account_id, f.path, f.name, f.depth, f.role, f.unread_count, f.total_count, \
+/// What the unread mails of one row of a list have in common: the conversation, or the mail
+/// itself, whose copies show as one.
+fn unread_row_key(threads: bool) -> &'static str {
+    if threads {
+        "thread_key"
+    } else {
+        "COALESCE(message_id, 'local:' || id)"
+    }
+}
+
+/// The unread rows of folder `f`: the server's count of mails, less those that share a row.
+fn folder_unread(threads: bool) -> String {
+    let key = unread_row_key(threads);
+    format!(
+        "MAX(0, f.unread_count - (SELECT COUNT(*) - COUNT(DISTINCT {key}) FROM messages \
+           WHERE folder_id = f.id AND seen = 0))"
+    )
+}
+
+/// With `threads`, unread counts are of conversations, as the list shows them.
+pub fn list_folders(c: &Connection, threads: bool) -> Result<Vec<Folder>> {
+    let unread = folder_unread(threads);
+    let mut stmt = c.prepare(&format!(
+        "SELECT f.id, f.account_id, f.path, f.name, f.depth, f.role, {unread}, f.total_count, \
            CASE WHEN f.fully_loaded AND NOT EXISTS ( \
                SELECT 1 FROM messages m WHERE m.folder_id = f.id AND m.text_state = 0) THEN f.total_count \
              ELSE MIN(f.total_count, \
@@ -383,8 +404,8 @@ pub fn list_folders(c: &Connection) -> Result<Vec<Folder>> {
          ORDER BY a.sort_order, \
            CASE f.role WHEN 'inbox' THEN 0 WHEN 'drafts' THEN 1 WHEN 'sent' THEN 2 WHEN 'archive' THEN 3 \
              WHEN 'junk' THEN 4 WHEN 'trash' THEN 5 ELSE 6 END, \
-           f.path COLLATE NOCASE",
-    )?;
+           f.path COLLATE NOCASE"
+    ))?;
     let rows = stmt.query_map([], |r| {
         Ok(Folder {
             id: r.get(0)?,
@@ -977,15 +998,17 @@ pub fn header_extras(c: &Connection, id: i64) -> Result<HeaderExtras> {
     })
 }
 
-pub fn unified_counts(c: &Connection) -> Result<UnifiedCounts> {
+pub fn unified_counts(c: &Connection, threads: bool) -> Result<UnifiedCounts> {
+    let folder_unread = folder_unread(threads);
     let inbox_unread = c.query_row(
-        "SELECT COALESCE(SUM(unread_count), 0) FROM folders WHERE role = 'inbox'",
+        &format!("SELECT COALESCE(SUM({folder_unread}), 0) FROM folders f WHERE f.role = 'inbox'"),
         [],
         |r| r.get(0),
     )?;
+    let key = unread_row_key(threads);
     let unread = c.query_row(
         &format!(
-            "SELECT COUNT(DISTINCT account_id || ':' || COALESCE(message_id, id)) FROM messages \
+            "SELECT COUNT(DISTINCT account_id || ':' || {key}) FROM messages \
              WHERE seen = 0 AND folder_id IN ({VISIBLE_FOLDERS} AND role NOT IN ('sent', 'drafts'))"
         ),
         [],
@@ -1724,7 +1747,10 @@ mod tests {
                 total,
             };
             let loaded = |c: &Connection| -> Result<(i64, i64)> {
-                let f = list_folders(c)?.into_iter().find(|f| f.id == inbox).unwrap();
+                let f = list_folders(c, false)?
+                    .into_iter()
+                    .find(|f| f.id == inbox)
+                    .unwrap();
                 Ok((f.loaded_count, f.total_count))
             };
             let text = |id: i64, text: Option<&str>| LoadedText {
@@ -1823,6 +1849,30 @@ mod tests {
             // A slower load of a batch further up arrives after the lower one.
             lower_window_start(c, inbox, 200)?;
             assert_eq!(window_start(c, inbox)?, Some(100));
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn unread_counts_match_the_list() {
+        let (db, inbox, _) = setup();
+        db.with(|c| {
+            for (uid, thread) in [(1, "t1"), (2, "t1"), (3, "t2")] {
+                upsert_message(c, &msg("a1", inbox, uid, &format!("m{uid}"), thread, 100), false)?;
+            }
+            // The server counts mails, and one more than is stored here.
+            adjust_unread(c, inbox, 4)?;
+            let rows = list_messages(c, &View::Folder { folder_id: inbox }, 0, 50, true)?;
+            assert_eq!(rows.items.len(), 2);
+            let shown = |threads| -> Result<(i64, i64, i64)> {
+                let folder = list_folders(c, threads)?.into_iter().find(|f| f.id == inbox);
+                let unified = unified_counts(c, threads)?;
+                Ok((folder.unwrap().unread_count, unified.inbox_unread, unified.unread))
+            };
+            // Two rows and the mail not stored here, the unread view only has what is stored.
+            assert_eq!(shown(true)?, (3, 3, 2));
+            assert_eq!(shown(false)?, (4, 4, 3));
             Ok(())
         })
         .unwrap();
