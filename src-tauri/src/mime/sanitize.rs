@@ -169,6 +169,7 @@ fn filter_attribute<'u>(
             Some(Cow::Borrowed(value))
         }
         "href" if lower.starts_with("data:") || lower.starts_with("cid:") => None,
+        "href" => Some(with_scheme(value)),
         "style" => {
             if lower.contains("url(") && (lower.contains("http") || lower.contains("//")) {
                 has_remote.store(true, Ordering::Relaxed);
@@ -183,6 +184,24 @@ fn filter_attribute<'u>(
             Some(Cow::Borrowed(value))
         }
         _ => Some(Cow::Borrowed(value)),
+    }
+}
+
+/// Some senders write links as `example.com/path`. A mail has no address they could be relative
+/// to, and the reading pane opens only links with a scheme, so those get `https`.
+fn with_scheme(href: &str) -> Cow<'_, str> {
+    let link = href.trim();
+    if link.starts_with("//") {
+        return Cow::Owned(format!("https:{link}"));
+    }
+    let host = link.split(['/', '?', '#']).next().unwrap_or_default();
+    let is_domain = host.rsplit_once('.').is_some_and(|(name, tld)| {
+        !name.is_empty() && tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_alphabetic())
+    }) && host.chars().all(|c| c.is_alphanumeric() || c == '.' || c == '-');
+    if is_domain {
+        Cow::Owned(format!("https://{link}"))
+    } else {
+        Cow::Borrowed(href)
     }
 }
 
@@ -253,6 +272,27 @@ mod tests {
         );
         let s = sanitize_html("<p>no body</p><bodyx>", &HashMap::new());
         assert!(!s.html.contains("data-rp-body"), "{}", s.html);
+    }
+
+    #[test]
+    fn links_without_a_scheme_get_https() {
+        for (href, expected) in [
+            ("Example.lol?lid=abc", "https://Example.lol?lid=abc"),
+            (" www.example.com/a.html ", "https://www.example.com/a.html"),
+            ("//example.com/x", "https://example.com/x"),
+            ("https://example.com", "https://example.com"),
+            ("mailto:a@example.com", "mailto:a@example.com"),
+            ("a@example.com", "a@example.com"),
+            ("#", "#"),
+            ("/path/page.html", "/path/page.html"),
+        ] {
+            let s = sanitize_html(&format!("<a href=\"{href}\">x</a>"), &HashMap::new());
+            assert!(
+                s.html.contains(&format!("href=\"{expected}\"")),
+                "{href}: {}",
+                s.html
+            );
+        }
     }
 
     #[test]
