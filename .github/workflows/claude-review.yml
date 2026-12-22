@@ -16,6 +16,7 @@ concurrency:
 env:
   LABEL: review-again
 
+# The scripts come from github.workflow_sha, the merge commit this file is from: the head of an outdated branch may lack them or have older ones.
 jobs:
   # Runs no model, so it may see whether FIXER_TOKEN is set.
   start:
@@ -35,7 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.workflow_sha }}
           sparse-checkout: .github/scripts
           persist-credentials: false
       - id: start
@@ -64,6 +65,15 @@ jobs:
       PR: ${{ github.event.pull_request.number }}
       HEAD: ${{ needs.start.outputs.head }}
     steps:
+      # First the scripts, from the commit of this workflow; the next checkout empties the workspace.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: .github/scripts
+          path: .workflow
+          persist-credentials: false
+      - run: mv .workflow/.github/scripts "$RUNNER_TEMP/scripts"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.start.outputs.head }}
@@ -141,7 +151,7 @@ jobs:
         if: failure()
         env:
           KNOWN: ${{ steps.publish.outputs.reason }}
-        run: LOG="$RUNNER_TEMP/claude-execution-output.json" bash .github/scripts/review-reason.sh >> "$GITHUB_OUTPUT"
+        run: LOG="$RUNNER_TEMP/claude-execution-output.json" bash "$RUNNER_TEMP/scripts/review-reason.sh" >> "$GITHUB_OUTPUT"
 
   report:
     needs: [start, review]
@@ -154,7 +164,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.workflow_sha }}
           sparse-checkout: .github/scripts
           persist-credentials: false
       - name: Comment on the pull request
@@ -225,12 +235,20 @@ jobs:
       BRANCH: ${{ github.event.pull_request.head.ref }}
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
     steps:
+      # First the scripts, from the commit of this workflow; the next checkout empties the workspace.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: .github/scripts
+          path: .workflow
+          persist-credentials: false
+      - run: mv .workflow/.github/scripts "$RUNNER_TEMP/scripts"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.start.outputs.head }}
           persist-credentials: false
 
-      # The patch may change files of the checkout, scripts included, so the script runs from a copy.
       - name: Push and report
         env:
           GIT_CONFIG_GLOBAL: /dev/null
@@ -239,6 +257,7 @@ jobs:
           FIXER: ${{ secrets.FIXER_TOKEN }}
           PATCH: ${{ needs.repair.result == 'skipped' && needs.fix.outputs.patch || needs.repair.outputs.patch }}
           LEFT: ${{ needs.repair.result == 'skipped' && needs.fix.outputs.left || needs.repair.outputs.left }}
+          LEFT_FIRST: ${{ needs.repair.result != 'skipped' && needs.fix.outputs.left || '' }}
           RESULT: ${{ needs.repair.result == 'skipped' && needs.fix.outputs.result || needs.repair.outputs.result }}
           OUTCOME: ${{ needs.repair.result == 'skipped' && needs.fix.outputs.outcome || needs.repair.outputs.outcome }}
           PASSED: ${{ needs.repair.result == 'skipped' && needs.test.outputs.passed || needs.retest.outputs.passed }}
@@ -246,5 +265,4 @@ jobs:
         run: |
           GH_CONFIG_DIR=$(mktemp -d)
           export GH_CONFIG_DIR
-          cp -r .github/scripts "$RUNNER_TEMP/scripts"
           bash "$RUNNER_TEMP/scripts/fixer-push.sh"

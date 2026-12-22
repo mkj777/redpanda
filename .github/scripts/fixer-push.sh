@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs in the job `push`, on a fresh runner without the model, in a checkout of the reviewed commit.
 # Applies the fixer's patch, refuses it on anything doubtful, and only then commits and pushes it.
-# Env: PATCH LEFT RESULT OUTCOME, PASSED RAN (of fixer-test.sh for exactly this patch), SECRET FIXER BRANCH DEFAULT_BRANCH PR GITHUB_REPOSITORY; REMOTE_URL only in tests.
+# Env: PATCH LEFT RESULT OUTCOME, LEFT_FIRST (the first turn's LEFT if there was a second one), PASSED RAN (of fixer-test.sh for exactly this patch), SECRET FIXER BRANCH DEFAULT_BRANCH PR GITHUB_REPOSITORY; REMOTE_URL only in tests.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/lib.sh"
@@ -33,9 +33,14 @@ if [ "${OUTCOME:-}" != success ] || [ -z "${RESULT:-}" ]; then
   exit 0
 fi
 
-if ! jq -e '(.too_large | type == "boolean") and (.paths | type == "array" and all(.[]; type == "string")) and (.more | type == "number")' <<< "${LEFT:-}" > /dev/null 2>&1; then
+valid_left() { jq -e '(.too_large | type == "boolean") and (.paths | type == "array" and all(.[]; type == "string")) and (.more | type == "number")' <<< "$1" > /dev/null 2>&1; }
+if ! valid_left "${LEFT:-}" || { [ -n "${LEFT_FIRST:-}" ] && ! valid_left "$LEFT_FIRST"; }; then
   LEFT=null
   refuse "the job fix did not say what it left out"
+fi
+# The second turn starts without what the first one left out, so its own LEFT does not name that.
+if [ -n "${LEFT_FIRST:-}" ]; then
+  LEFT=$(jq -c --argjson first "$LEFT_FIRST" '.paths = ($first.paths + .paths | unique) | .more += $first.more' <<< "$LEFT")
 fi
 
 [ -n "${BRANCH:-}" ] && [ -n "${DEFAULT_BRANCH:-}" ] && [ "$BRANCH" != "$DEFAULT_BRANCH" ] \
@@ -48,7 +53,7 @@ protected=$(gh api "repos/$GITHUB_REPOSITORY/branches/$encoded" --jq .protected 
 tmp=$(mktemp -d)
 nothing() {
   if jq -e '.paths != []' <<< "$LEFT" > /dev/null; then
-    say "Nothing was pushed: the fixer changed only paths it may not change."$'\n\n'"$(report)"
+    say "Nothing was pushed: all that is left of the fixer's changes is on paths it may not change."$'\n\n'"$(report)"
   else
     say "The fixer changed nothing."$'\n\n'"$(report)"
   fi
@@ -81,7 +86,7 @@ done < "$tmp/kept"
 case "${PASSED:-}" in
   true) ;;
   false) refuse "the tests failed with them" "$(tests)" ;;
-  *) refuse "the tests did not run to their end" ;;
+  *) refuse "the tests did not run to their end" "$(tests)" ;;
 esac
 
 g -c user.name=claude-fixer -c user.email=noreply@anthropic.com commit -q -m "fix: address review findings" || refuse "the commit failed"
