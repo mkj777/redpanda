@@ -324,7 +324,7 @@ check "a branch without check.sh: no failed test, so no second turn" '! grep -q 
 fresh
 patch=$(make_patch 'echo changed > docs/a.txt')
 PASSED='' RAN=$(sed -n 's/^ran=//p' <<< "$out") run_push "$patch"
-check "a branch without check.sh: nothing is pushed, and the comment says why" 'unchanged && grep -q "not on this branch" "$T/comments"'
+check "a branch without check.sh: nothing is pushed, and the comment says why" 'unchanged && grep -q "^- .*not on this branch" "$T/comments" && ! grep -q "Tested before" "$T/comments"'
 
 # job FILE NAME: the text of one job of a workflow.
 workflows=$here/../workflows

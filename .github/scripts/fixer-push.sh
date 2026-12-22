@@ -12,11 +12,12 @@ say() {
   printf '### Fixer\n\n%s\n' "$1" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 }
 report() { PUSHED="${1:-}" LEFT="$LEFT" OUTCOME="$OUTCOME" RESULT="$RESULT" "$here/fixer-report.sh"; }
+ran() {
+  if unsafe <<< "$RAN"; then echo "- The output is not shown, as it may contain a token."; else clean <<< "$RAN" | head -n 30 | sed 's/^/- /'; fi
+}
 tests() {
-  local ran
   [ -n "${RAN:-}" ] || return 0
-  if unsafe <<< "$RAN"; then ran="- The output is not shown, as it may contain a token."; else ran=$(clean <<< "$RAN" | head -n 30 | sed 's/^/- /'); fi
-  printf 'Tested before the push, on Windows:\n%s\n\nThe tests against GreenMail did not run here; the CI runs them after the push. macOS code is not checked by either.\n\n' "$ran"
+  printf 'Tested before the push, on Windows:\n%s\n\nThe tests against GreenMail did not run here; the CI runs them after the push. macOS code is not checked by either.\n\n' "$(ran)"
 }
 refuse() {
   say "The fixer's changes were not pushed: $1. The review findings are open."$'\n\n'"${2:+$2$'\n\n'}$(report)"
@@ -86,7 +87,7 @@ done < "$tmp/kept"
 case "${PASSED:-}" in
   true) ;;
   false) refuse "the tests failed with them" "$(tests)" ;;
-  *) refuse "the tests did not run to their end" "$(tests)" ;;
+  *) refuse "the tests did not run to their end" "${RAN:+$(ran)}" ;;
 esac
 
 g -c user.name=claude-fixer -c user.email=noreply@anthropic.com commit -q -m "fix: address review findings" || refuse "the commit failed"
