@@ -45,6 +45,9 @@ pub fn document(msg: &MessageDetail, allow_remote: bool) -> String {
         .unwrap_or_default();
     let subject = if msg.summary.subject.is_empty() {
         "(no subject)"
+    } else if msg.summary.subject.len() > 120 {
+        // Longer subjects are cut in the header of the page.
+        &msg.summary.subject[..120]
     } else {
         &msg.summary.subject
     };
