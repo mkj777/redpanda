@@ -38,6 +38,15 @@ jobs:
       run:
         shell: bash
     steps:
+      # First the scripts, from the commit of this workflow; the next checkout empties the workspace.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: .github/scripts
+          path: .workflow
+          persist-credentials: false
+      - run: mv .workflow/.github/scripts "$RUNNER_TEMP/scripts"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.head }}
@@ -47,7 +56,6 @@ jobs:
       - name: Apply the patch
         id: patch
         run: |
-          cp -r .github/scripts "$RUNNER_TEMP/scripts"
           cat > "$RUNNER_TEMP/patch" <<'PATCH_END'
           ${{ inputs.patch }}
           PATCH_END

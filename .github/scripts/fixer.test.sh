@@ -68,7 +68,7 @@ make_patch() {
 run_push() {
   (
     cd "$T/work"
-    export PATCH="$1" LEFT="${LEFT-$none_left}" RESULT="${RESULT-$one_change}" OUTCOME="${OUTCOME:-success}" PASSED="${PASSED-true}" RAN="${RAN-$all_ran}"
+    export PATCH="$1" LEFT="${LEFT-$none_left}" LEFT_FIRST="${LEFT_FIRST-}" RESULT="${RESULT-$one_change}" OUTCOME="${OUTCOME:-success}" PASSED="${PASSED-true}" RAN="${RAN-$all_ran}"
     export BRANCH="${BRANCH:-feature}" DEFAULT_BRANCH=main PR=1 GITHUB_REPOSITORY=o/r REMOTE_URL="$T/remote.git" GITHUB_STEP_SUMMARY="$T/summary"
     rm -rf "$T/scripts-copy"
     cp -r "$here" "$T/scripts-copy"
@@ -260,6 +260,19 @@ check "the summary of the run says the same" 'grep -q "^Left out" "$T/summary" &
 handover : 'echo x > .github/w.yml'
 check "only blocked paths: nothing is pushed and the comment says so" 'push_handover && unchanged && grep -q "Nothing was pushed" "$T/comments" && ! grep -q "changed nothing" "$T/comments"'
 
+# The second turn starts from the first patch, which holds no blocked path, so only LEFT_FIRST knows of them.
+handover : 'echo first > docs/a.txt; echo x > .github/w.yml'
+first=$(left_of "$out")
+handover : 'echo second > docs/a.txt'
+check "second turn: its own handover does not name what the first left out" '[ "$(left_of "$out")" = "$none_left" ]'
+check "second turn: its change is pushed" 'LEFT_FIRST="$first" push_handover && [ "$(pushed_files)" = "docs/a.txt " ]'
+check "second turn: the comment names what the first left out" '[ "$(section "Left out")" = "- .github/w.yml" ]'
+check "second turn: the finding behind it is open" 'section "Still open:" | has "not pushed" && ! section "Still open:" | has "^- nothing"'
+handover : 'echo second > docs/a.txt; echo x > .github/w.yml; echo x > docs/CLAUDE.md'
+check "second turn: a path left out twice is named once" 'LEFT_FIRST="$first" push_handover && [ "$(section "Left out")" = "$(printf -- "- .github/w.yml\n- docs/CLAUDE.md")" ]'
+handover : :
+check "second turn that took all back: nothing is pushed, the first turn's path is named" 'LEFT_FIRST="$first" push_handover && unchanged && grep -q "Nothing was pushed" "$T/comments" && section "Left out" | has "^- .github/w.yml"'
+
 handover : 'head -c 60000 /dev/urandom > docs/a.txt'
 check "a patch just under the limit is pushed" '[ "$(sed -n "s/^patch=//p" <<< "$out" | wc -c)" -gt 90000 ] && push_handover && [ "$(pushed_files)" = "docs/a.txt " ]'
 
@@ -305,6 +318,14 @@ check "failed: the output says so" 'grep -qx passed=false <<< "$out" && out_of r
 check "failed: only the tests that failed are named" '[ "$(out_of ran | grep "^FAIL ")" = "$(printf "FAIL src/a.test.ts > counts\nFAIL tests::broken")" ]'
 check "failed: the log holds both causes" 'out_of log | has "the first cause" && out_of log | has "the second cause"'
 
+test_setup 'mkdir -p src && echo x > src/a.ts'
+if out=$(cd "$T/work" && CODE=true bash "$here/fixer-test.sh" run 2> /dev/null); then bad "a branch without check.sh: not tested"; else ok "a branch without check.sh: not tested"; fi
+check "a branch without check.sh: no failed test, so no second turn" '! grep -q "^passed=" <<< "$out"'
+fresh
+patch=$(make_patch 'echo changed > docs/a.txt')
+PASSED='' RAN=$(sed -n 's/^ran=//p' <<< "$out") run_push "$patch"
+check "a branch without check.sh: nothing is pushed, and the comment says why" 'unchanged && grep -q "^- .*not on this branch" "$T/comments" && ! grep -q "Tested before" "$T/comments"'
+
 # job FILE NAME: the text of one job of a workflow.
 workflows=$here/../workflows
 job() { awk -v j="  $2:" '$0 == j { on = 1; print; next } /^  [a-z]/ { on = 0 } on' "$workflows/$1"; }
@@ -315,6 +336,12 @@ for name in test retest; do check "the job $name passes no secret on" '! job cla
 check "the workflow of the fixer does not see FIXER_TOKEN" '! grep -q "secrets\.FIXER_TOKEN" "$workflows/fixer.yml"'
 check "the workflow of the tests sees no secret and may only read" '! grep -q "secrets\.\|github\.token\|: write" "$workflows/fixer-test.yml" && grep -q "contents: read" "$workflows/fixer-test.yml"'
 check "no secret is inherited as a whole" '! grep -rq "secrets: inherit" "$workflows"'
+
+check "the job push gets what the first turn left out" 'job claude-review.yml push | has "LEFT_FIRST: .*needs\.repair\.result != .skipped. && needs\.fix\.outputs\.left "'
+# An outdated branch may lack the scripts, so every checkout of them takes the commit of the workflow.
+for file in claude-review.yml fixer.yml fixer-test.yml; do
+  check "$file takes the scripts only from the commit of the workflow" '[ "$(grep -c "sparse-checkout: .github/scripts" "$workflows/$file")" -gt 0 ] && ! grep -B1 "sparse-checkout: .github/scripts" "$workflows/$file" | grep "ref:" | has -v "github\.workflow_sha" && ! grep -q "cp -r .github/scripts" "$workflows/$file"'
+done
 
 fresh
 patch=$(make_patch 'echo changed > docs/a.txt')

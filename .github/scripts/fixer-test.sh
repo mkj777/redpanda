@@ -44,6 +44,12 @@ part() {
 }
 
 run() {
+  # Not a failed test: a second turn of the fixer could not change it.
+  if [ ! -f scripts/check.sh ]; then
+    echo 'ran=`scripts/check.sh`: not on this branch, so nothing was tested. Update the branch from its base.'
+    echo "::error::scripts/check.sh is missing on this branch." >&2
+    exit 1
+  fi
   : > "$tmp/ran"
   : > "$tmp/log"
   if [ "${CODE:-}" = true ]; then
