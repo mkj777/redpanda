@@ -123,10 +123,10 @@ jobs:
             --allowedTools "Read,Grep,Glob,Edit,Write,Bash(git diff:*),Bash(git status:*),Bash(git log:*),Bash(git show:*)"
             --json-schema '{"type":"object","additionalProperties":false,"required":["changed","open"],"properties":{"changed":{"type":"array","maxItems":30,"items":{"type":"object","additionalProperties":false,"required":["text","files"],"properties":{"text":{"type":"string"},"files":{"type":"array","items":{"type":"string"}}}}},"open":{"type":"array","maxItems":30,"items":{"type":"string"}}}}'
 
-      # A step after the model starts in a shell the model may have influenced through GITHUB_ENV and GITHUB_PATH, so it gets a clean one.
+      # A step after the model starts in a shell the model may have influenced through GITHUB_ENV and GITHUB_PATH, so it gets a clean one; -p keeps out functions from the environment.
       - name: Patch
         id: patch
-        shell: /usr/bin/env -u BASH_ENV -u ENV -u LD_PRELOAD -u LD_LIBRARY_PATH -u GIT_DIR -u GIT_WORK_TREE PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -e {0}
+        shell: /usr/bin/env -u BASH_ENV -u ENV -u LD_PRELOAD -u LD_AUDIT -u LD_LIBRARY_PATH -u GIT_DIR -u GIT_WORK_TREE PATH=/usr/bin:/bin /usr/bin/bash --noprofile --norc -p -e {0}
         env:
           SUM: ${{ steps.stage.outputs.sum }}
           OUTCOME: ${{ steps.fix.outcome }}
@@ -134,7 +134,7 @@ jobs:
           BASE_REF: ${{ inputs.base }}
         run: |
           [ "$(cat "$RUNNER_TEMP"/scripts/*.sh | /usr/bin/sha256sum | cut -d' ' -f1)" = "$SUM" ] || { echo "::error::The staged scripts changed while the fixer ran."; exit 1; }
-          bash "$RUNNER_TEMP/scripts/fixer-patch.sh" >> "$GITHUB_OUTPUT"
+          bash -p "$RUNNER_TEMP/scripts/fixer-patch.sh" >> "$GITHUB_OUTPUT"
           {
             echo "### Fixer"
             echo
