@@ -151,4 +151,4 @@ Overlay title bar with the system traffic lights, master key in the Keychain, un
 - `test` (`fixer-test.yml`) runs `scripts/check.sh` with the patch on Windows, or only the copy check when just docs changed. If it fails, the fixer gets one second turn (`repair`, `retest`).
 - `push` commits and pushes the patch only if the fixer finished and the tests passed, never to a protected branch, and comments what changed, what ran and what is open.
 
-The model never runs on a runner that holds `FIXER_TOKEN`: only `push` gets it, and `test`, which runs code of the pull request and the model, gets no secret. `FIXER_TOKEN` is a fine-grained token for this repository with `Contents: read and write` only. Its push starts `ci.yml`, but no review. Nothing merges: the user merges.
+The model never runs on a runner that holds `FIXER_TOKEN`: only `push` gets it, and `test`, which runs code of the pull request and the model, gets no secret. `FIXER_TOKEN` is a fine-grained token for this repository only. The push needs just `Contents: read and write`; the token also has `Pull requests: read and write`. Its push starts `ci.yml`, but no review. Nothing merges: the user merges.
