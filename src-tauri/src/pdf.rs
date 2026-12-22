@@ -7,6 +7,9 @@
 use crate::error::{AppError, Result};
 use crate::model::{Address, MessageDetail};
 
+/// Longer subjects are cut in the header of the page.
+const MAX_SUBJECT: usize = 120;
+
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -45,6 +48,8 @@ pub fn document(msg: &MessageDetail, allow_remote: bool) -> String {
         .unwrap_or_default();
     let subject = if msg.summary.subject.is_empty() {
         "(no subject)"
+    } else if msg.summary.subject.len() > MAX_SUBJECT {
+        &msg.summary.subject[..MAX_SUBJECT]
     } else {
         &msg.summary.subject
     };
