@@ -17,3 +17,4 @@
 ## Arbeitsweise
 
 - Commit-Messages im Conventional-Commits-Format (feat:, fix:, refactor:, style:, chore:, docs:, ...).
+- `scripts/check.sh` prüft Build, Typen und Tests (unter Windows in Git Bash), die CI ruft dasselbe. Die Tests gegen GreenMail laufen nur in der CI.

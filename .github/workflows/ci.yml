@@ -16,15 +16,19 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck
-      - run: pnpm test
-      - run: pnpm check:copy
+      - run: bash scripts/check.sh frontend
+
+  review-scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scripts of the review workflow
+        run: |
+          bash .github/scripts/review.test.sh
+          bash .github/scripts/fixer.test.sh
 
   rust:
     runs-on: windows-latest
-    defaults:
-      run:
-        working-directory: src-tauri
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -33,12 +37,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-      # generate_context! expects the frontend output folder to exist.
-      - run: mkdir ../dist
+          shared-key: tests
+      - run: bash scripts/check.sh rust
         shell: bash
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
 
   greenmail:
     runs-on: ubuntu-latest
