@@ -46,12 +46,11 @@ pub fn document(msg: &MessageDetail, allow_remote: bool) -> String {
                 .to_string()
         })
         .unwrap_or_default();
-    let subject = if msg.summary.subject.is_empty() {
-        "(no subject)"
-    } else if msg.summary.subject.len() > MAX_SUBJECT {
-        &msg.summary.subject[..MAX_SUBJECT]
-    } else {
-        &msg.summary.subject
+    // Cut at a character boundary: slicing at a fixed byte offset can panic.
+    let subject = match msg.summary.subject.char_indices().nth(MAX_SUBJECT) {
+        Some((end, _)) => format!("{}…", &msg.summary.subject[..end]),
+        None if msg.summary.subject.is_empty() => "(no subject)".to_string(),
+        None => msg.summary.subject.clone(),
     };
     let body = match (&msg.html, &msg.text) {
         (Some(h), _) => h.clone(),
@@ -78,7 +77,7 @@ pre{{white-space:pre-wrap;font:inherit}}
 </table><hr>
 {body}
 </body></html>"#,
-        esc(subject),
+        esc(&subject),
         list("To", &msg.summary.to),
         list("Cc", &msg.cc),
     )
