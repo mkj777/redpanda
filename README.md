@@ -30,9 +30,8 @@ Requirements: [Rust](https://rustup.rs) stable, [Node.js](https://nodejs.org) 22
 
 ```sh
 pnpm install
-pnpm tauri dev                                    # run with hot reload
-pnpm typecheck && pnpm test && pnpm check:copy    # frontend checks
-cd src-tauri && cargo fmt --check && cargo clippy --all-targets && cargo test
+pnpm tauri dev           # run with hot reload
+bash scripts/check.sh    # build, types and tests, on Windows in Git Bash
 ```
 
 Self-built binaries don't include the Google and Microsoft client IDs, see [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md).

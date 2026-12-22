@@ -138,3 +138,17 @@ Download `redpanda_x.y.z_x64-setup.exe` from [Releases](https://github.com/mkj77
 ### macOS
 
 Overlay title bar with the system traffic lights, master key in the Keychain, universal DMG signed with a Developer ID certificate and notarized. Updates replace the app in place, so it has to run from Applications. Not built on macOS yet: dragging attachments out of the window and registering as the default mail app.
+
+## Checks and code review (CI)
+
+`scripts/check.sh` runs the types, tests and build of the frontend, the copy check, and format, clippy and tests of the Rust side. The jobs `frontend` and `rust` of `ci.yml` call it with their part; `greenmail` runs the tests that need a mail server, and `review-scripts` tests the scripts below.
+
+`claude-review.yml` reviews a pull request once, when it is opened as ready or marked ready for review; never for a draft, a fork, a bot or a push. Its shell logic is in `.github/scripts`. The way of a review:
+
+- `start` (no model) decides whether a review runs. By itself none runs when the pull request already has one. The user starts a further one, on the current head, with the label `review-again`; the job takes the label off again and refuses it from anyone without write access. GitHub starts no run while the pull request has a conflict.
+- `review` (Opus 5.6, `high`) only comments. The job is red only when it could not run; then `report` comments why and how to start again.
+- `fix` (`fixer.yml`, Sonnet 5.6, `medium`) runs once when there are findings and hands on its changes as a patch. The patch leaves out `.github/`, every `CLAUDE.md` and the Claude settings (`lib.sh`).
+- `test` (`fixer-test.yml`) runs `scripts/check.sh` with the patch on Windows, or only the copy check when just docs changed. If it fails, the fixer gets one second turn (`repair`, `retest`).
+- `push` commits and pushes the patch only if the fixer finished and the tests passed, never to a protected branch, and comments what changed, what ran and what is open.
+
+The model never runs on a runner that holds `FIXER_TOKEN`: only `push` gets it, and `test`, which runs code of the pull request and the model, gets no secret. `FIXER_TOKEN` is a fine-grained token for this repository only. The push needs just `Contents: read and write`; the token also has `Pull requests: read and write`. Its push starts `ci.yml`, but no review. Nothing merges: the user merges.
