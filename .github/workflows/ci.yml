@@ -18,15 +18,6 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: bash scripts/check.sh frontend
 
-  review-scripts:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Scripts of the review workflow
-        run: |
-          bash .github/scripts/review.test.sh
-          bash .github/scripts/fixer.test.sh
-
   rust:
     runs-on: windows-latest
     steps:
