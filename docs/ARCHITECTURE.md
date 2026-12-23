@@ -141,14 +141,6 @@ Overlay title bar with the system traffic lights, master key in the Keychain, un
 
 ## Checks and code review (CI)
 
-`scripts/check.sh` runs the types, tests and build of the frontend, the copy check, and format, clippy and tests of the Rust side. The jobs `frontend` and `rust` of `ci.yml` call it with their part; `greenmail` runs the tests that need a mail server, and `review-scripts` tests the scripts below.
+`scripts/check.sh` runs the types, tests and build of the frontend, the copy check, and format, clippy and tests of the Rust side. The jobs `frontend` and `rust` of `ci.yml` call it with their part; `greenmail` runs the tests that need a mail server.
 
-`claude-review.yml` reviews a pull request once, when it is opened as ready or marked ready for review; never for a draft, a fork, a bot or a push. Its shell logic is in `.github/scripts`. Every job takes these scripts from the commit the workflow itself comes from (`github.workflow_sha`, the merge of head and base), not from the head, so a branch that lacks them or has older ones is reviewed too. The way of a review:
-
-- `start` (no model) decides whether a review runs. By itself none runs when the pull request already has one. The user starts a further one, on the current head, with the label `review-again`; the job takes the label off again and refuses it from anyone without write access. GitHub starts no run while the pull request has a conflict.
-- `review` (Opus 5.6, `high`) only comments. The job is red only when it could not run; then `report` comments why and how to start again.
-- `fix` (`fixer.yml`, Sonnet 5.6, `medium`) runs once when there are findings and hands on its changes as a patch. The patch leaves out `.github/`, every `CLAUDE.md` and the Claude settings (`lib.sh`).
-- `test` (`fixer-test.yml`) runs `scripts/check.sh` with the patch on Windows, or only the copy check when just docs changed. If it fails, the fixer gets one second turn (`repair`, `retest`). A branch without `scripts/check.sh` cannot be tested: no second turn, nothing is pushed, and the comment says so.
-- `push` commits and pushes the patch only if the fixer finished and the tests passed, never to a protected branch, and comments what changed, what ran and what is open, including what either turn left out on protected paths.
-
-The model never runs on a runner that holds `FIXER_TOKEN`: only `push` gets it, and `test`, which runs code of the pull request and the model, gets no secret. `FIXER_TOKEN` is a fine-grained token for this repository only. The push needs just `Contents: read and write`; the token also has `Pull requests: read and write`. Its push starts `ci.yml`, but no review. Nothing merges: the user merges.
+`claude-review.yml` only says when a review starts. The review, the fixer and their rules are in [mkj777/claude-review](https://github.com/mkj777/claude-review), shared by several repositories: one review once a pull request is ready, then one fixer if there are findings. The label `review-again` starts a further one. What this repository adds: the fixer's changes must pass `scripts/check.sh` on Windows before they are pushed, or only the copy check when just docs changed. Nothing merges: the user merges.
