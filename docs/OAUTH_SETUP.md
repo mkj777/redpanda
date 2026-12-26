@@ -109,7 +109,7 @@ The mailbox also needs IMAP (Exchange admin center > Recipients > Mailboxes > Ma
 | "Microsoft gave redpanda no access" | You declined, or the organization's IT has to approve the app, see [Universities and companies](#universities-and-companies) |
 | "Your organization does not allow this sign-in" | A policy such as conditional access, for example for unknown devices |
 | "Microsoft does not accept this client ID" | Typing error, **Allow public client flows** is off, or the app belongs to another organization |
-| "The mailbox does not allow IMAP" | IMAP is off for the mailbox (Microsoft 365) |
+| "The mailbox does not allow IMAP" | IMAP is off for the mailbox. Outlook.com and Hotmail: turn it on under **Settings > Mail > Forwarding and IMAP**. Microsoft 365: the organization's IT turns it on. |
 | "Your organization blocks sending over SMTP" | Authenticated SMTP is off for the mailbox or the organization |
 | "This app is blocked" or `access_denied` from Google | Workspace policy, Advanced Protection, the 100-user limit, or consent was declined. Use an app password. |
 | Sign-in needed again after a week | Your own Google client is still in **Testing** status |

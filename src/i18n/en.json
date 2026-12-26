@@ -426,7 +426,7 @@
     "org_consent": "Microsoft gave redpanda no access. If it said that an administrator has to approve, send your organization's IT a request.",
     "org_blocked": "Your organization does not allow this sign-in. Ask its IT whether you can use redpanda on this device.",
     "oauth_client": "Microsoft does not accept this client ID. Check it and the app's settings in Entra.",
-    "imap_disabled": "The sign-in worked, but the mailbox does not allow IMAP. Ask your organization's IT to turn on IMAP for it.",
+    "imap_disabled": "The sign-in worked, but the mailbox does not allow IMAP. For Outlook.com or Hotmail, turn it on there under Settings > Mail > Forwarding and IMAP. For a work or school account, ask your organization's IT.",
     "smtp_disabled": "Your organization blocks sending over SMTP. Ask its IT to turn on authenticated SMTP for your mailbox.",
     "secrets": "The Windows Credential Manager could not be accessed.",
     "not_found": "The message no longer exists on the server.",

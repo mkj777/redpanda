@@ -426,7 +426,7 @@
     "org_consent": "Microsoft hat redpanda keinen Zugriff gegeben. Stand dort, dass ein Administrator zustimmen muss, schick der IT deiner Organisation eine Anfrage.",
     "org_blocked": "Deine Organisation lässt diese Anmeldung nicht zu. Frag ihre IT, ob du redpanda auf diesem Gerät nutzen darfst.",
     "oauth_client": "Microsoft nimmt diese Client-ID nicht an. Prüfe sie und die Einstellungen der App in Entra.",
-    "imap_disabled": "Die Anmeldung hat geklappt, aber das Postfach lässt IMAP nicht zu. Bitte die IT deiner Organisation, IMAP dafür einzuschalten.",
+    "imap_disabled": "Die Anmeldung hat geklappt, aber das Postfach lässt IMAP nicht zu. Bei Outlook.com oder Hotmail schaltest du es dort unter Einstellungen > E-Mail > Weiterleitung und IMAP ein. Bei einem Arbeits- oder Schulkonto wende dich an die IT deiner Organisation.",
     "smtp_disabled": "Deine Organisation sperrt das Senden über SMTP. Bitte ihre IT, authentifiziertes SMTP für dein Postfach einzuschalten.",
     "secrets": "Auf die Windows-Anmeldeinformationsverwaltung konnte nicht zugegriffen werden.",
     "not_found": "Die Nachricht existiert auf dem Server nicht mehr.",
