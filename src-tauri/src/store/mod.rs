@@ -22,8 +22,11 @@ const KEPT_STATEMENTS: usize = 128;
 #[derive(Clone)]
 pub struct Db {
     writer: Arc<Mutex<Connection>>,
-    /// Callers waiting to write.
+    /// Callers of `with` waiting to write.
     waiting: Arc<AtomicUsize>,
+    /// Held by the one of `with_low_priority` whose turn is next, so they do not wait for each other
+    /// the way they wait for a click.
+    background: Arc<Mutex<()>>,
     /// `None` in memory, where only the one connection sees the data.
     readers: Option<Arc<Readers>>,
 }
@@ -60,6 +63,7 @@ impl Db {
         Ok(Db {
             writer: Arc::new(Mutex::new(conn)),
             waiting: Arc::default(),
+            background: Arc::default(),
             readers: None,
         })
     }
@@ -76,13 +80,18 @@ impl Db {
     /// Like `with`, for one of many writes in a row, off the async threads. The lock is not fair:
     /// who takes it again right away wins over someone waiting, so others get their turn first.
     pub fn with_low_priority<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
+        let _turn = self.background.lock().unwrap_or_else(|e| e.into_inner());
         for _ in 0..20 {
             if self.waiting.load(Ordering::SeqCst) == 0 {
                 break;
             }
             std::thread::sleep(Duration::from_millis(1));
         }
-        self.with(f)
+        let mut guard = self
+            .writer
+            .lock()
+            .map_err(|_| AppError::Other("database lock poisoned".into()))?;
+        f(&mut guard)
     }
 
     /// Runs `f`, which only reads, without waiting for a write in progress. Everything `f` reads
