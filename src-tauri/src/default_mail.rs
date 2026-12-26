@@ -16,7 +16,7 @@ const CAPABILITIES: &str = r"Software\Clients\Mail\redpanda\Capabilities";
 
 /// Only installed builds register, a debug build would point Windows at the dev binary.
 pub fn supported() -> bool {
-    cfg!(windows) && !cfg!(debug_assertions)
+    cfg!(windows) && !cfg!(debug_assertions) && crate::profile().is_none()
 }
 
 /// Writes the registry entries that let Windows offer redpanda for `mailto:`. Runs at every

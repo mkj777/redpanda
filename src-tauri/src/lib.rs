@@ -83,6 +83,34 @@ fn external_links<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
 
 pub(crate) struct PendingMailto(pub std::sync::Mutex<Option<default_mail::Mailto>>);
 
+/// Names a second redpanda for tests and measurements, see [`profile`].
+const PROFILE_ENV: &str = "REDPANDA_PROFILE";
+
+/// A redpanda started with `REDPANDA_PROFILE=name` runs beside the installed one and shares
+/// nothing with it: its identifier gets the name as an extra part, which moves the database,
+/// logs, window state, webview data and the single instance lock. Its encryption key lies in a
+/// file next to its database instead of the keyring, and it never registers with Windows.
+pub(crate) fn profile() -> Option<&'static str> {
+    static PROFILE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    PROFILE
+        .get_or_init(|| profile_name(&std::env::var(PROFILE_ENV).ok()?))
+        .as_deref()
+}
+
+/// The name ends up in a folder name, so only plain ones count. Any other still means a test, and
+/// falling back to the installed redpanda's data would be the worst answer.
+fn profile_name(value: &str) -> Option<String> {
+    let name: String = value
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    match (value.is_empty(), name.is_empty()) {
+        (true, _) => None,
+        (_, true) => Some("test".into()),
+        _ => Some(name),
+    }
+}
+
 /// Passed by the Windows autostart entry.
 const AUTOSTART_ARG: &str = "--autostart";
 /// Passed by the bridge for Claude Desktop when it starts redpanda.
@@ -92,6 +120,9 @@ pub(crate) const BACKGROUND_ARG: &str = "--background";
 fn starts_hidden(args: &[String]) -> bool {
     args.iter().any(|a| a == AUTOSTART_ARG || a == BACKGROUND_ARG)
 }
+
+/// The encryption key of a [`profile`].
+pub const PROFILE_KEY_FILE: &str = "profile.key";
 
 pub(crate) const DB_FILES: [&str; 3] = ["redpanda.db", "redpanda.db-wal", "redpanda.db-shm"];
 
@@ -115,7 +146,7 @@ fn move_legacy_db(old: &Path, new: &Path) -> std::io::Result<()> {
 /// Keeps the Windows autostart entry in line with the setting. Debug builds never register
 /// themselves.
 pub(crate) fn apply_autostart(app: &AppHandle, on: bool) {
-    if cfg!(debug_assertions) {
+    if cfg!(debug_assertions) || profile().is_some() {
         return;
     }
     let launcher = app.autolaunch();
@@ -175,7 +206,11 @@ fn init_logging(identifier: &str) {
 }
 
 pub fn run() {
-    let context = tauri::generate_context!();
+    let mut context = tauri::generate_context!();
+    if let Some(name) = profile() {
+        let identifier = &mut context.config_mut().identifier;
+        *identifier = format!("{identifier}.{name}");
+    }
     // Claude Desktop starts redpanda this way to reach the running app, see mcp::bridge.
     if std::env::args().any(|a| a == mcp::bridge::ARG) {
         std::process::exit(mcp::bridge::run(&context.config().identifier));
@@ -214,11 +249,15 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let dir = app.path().app_local_data_dir()?;
-            if let Some(old) = dirs::data_local_dir().map(|d| d.join("redpanda")) {
+            let legacy = dirs::data_local_dir().filter(|_| profile().is_none());
+            if let Some(old) = legacy.map(|d| d.join("redpanda")) {
                 move_legacy_db(&old, &dir)?;
             }
             let db = Db::open(&dir.join(DB_FILES[0]))?;
-            let secrets = Secrets::load_or_create()?;
+            let secrets = match profile() {
+                None => Secrets::load_or_create()?,
+                Some(_) => Secrets::load_or_create_file(&dir.join(PROFILE_KEY_FILE))?,
+            };
             let events = Arc::new(TauriEvents(app.handle().clone()));
             let core = Arc::new(Core::new(db, secrets, OAuthConfig::load(), events));
             let state = Arc::new(App::new(core));
@@ -376,6 +415,14 @@ mod tests {
 "
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn profile_names_are_plain() {
+        assert_eq!(profile_name(""), None);
+        assert_eq!(profile_name("bench").as_deref(), Some("bench"));
+        assert_eq!(profile_name(r"..\..\x").as_deref(), Some("x"));
+        assert_eq!(profile_name("..").as_deref(), Some("test"));
     }
 
     #[test]

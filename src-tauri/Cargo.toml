@@ -86,3 +86,7 @@ strip = true
 
 [dev-dependencies]
 rmcp = { version = "3.5.1", features = ["client", "transport-streamable-http-client-reqwest"] }
+
+[[example]]
+name = "bench"
+path = "bench/main.rs"
