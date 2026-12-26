@@ -51,6 +51,7 @@ mod tests {
         )
         .unwrap();
     }
+
     /// A database of version 0.1.106 with accounts, mail, opened bodies, drafts and settings.
     #[test]
     fn a_filled_database_keeps_everything() {
