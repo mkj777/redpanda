@@ -58,8 +58,9 @@ function usage(pid) {
     $own = $all | ? { $ids -contains $_.ProcessId }
     $cpu = ($own | % { $_.KernelModeTime + $_.UserModeTime } | Measure-Object -Sum).Sum / 1e7
     $mem = ($own | % { $_.PrivatePageCount } | Measure-Object -Sum).Sum / 1e6
+    $ram = ($own | % { $_.WorkingSetSize } | Measure-Object -Sum).Sum / 1e6
     $app = $all | ? { $_.ProcessId -eq ${pid} }
-    @{ cpu = $cpu; memory = $mem; appCpu = ($app.KernelModeTime + $app.UserModeTime) / 1e7; appMemory = $app.PrivatePageCount / 1e6 } | ConvertTo-Json -Compress`;
+    @{ cpu = $cpu; memory = $mem; ram = $ram; appCpu = ($app.KernelModeTime + $app.UserModeTime) / 1e7; appMemory = $app.PrivatePageCount / 1e6 } | ConvertTo-Json -Compress`;
   return JSON.parse(execFileSync("powershell", ["-NoProfile", "-Command", script], { encoding: "utf8" }));
 }
 
@@ -72,6 +73,7 @@ async function reportUsage(name, pid, seconds) {
   report(`${name}: processor`, ((after.cpu - before.cpu) / elapsed) * 1000, "ms per second");
   report(`${name}: of it redpanda.exe`, ((after.appCpu - before.appCpu) / elapsed) * 1000, "ms per second");
   report(`${name}: memory`, after.memory, "MB");
+  report(`${name}: of it in RAM right now`, after.ram, "MB");
   report(`${name}: of it redpanda.exe`.replace("of it", "memory of"), after.appMemory, "MB");
 }
 
@@ -243,8 +245,16 @@ async function quit({ app }) {
   await sleep(1500);
 }
 
+/** With --hidden no window gets in the way of whoever works on this computer. redpanda then stops
+ * refreshing its lists, so it is told that someone is looking. */
+const LOOKING = `window.__TAURI_INTERNALS__?.invoke("plugin:event|emit", { event: "ui:visible", payload: true })`;
+
 const FIRST_LIST = `(async () => {
-  while (!document.querySelector("[role=listbox] [role=option]")) await new Promise((r) => requestAnimationFrame(r));
+  for (let i = 1; !document.querySelector("[role=listbox] [role=option]"); i++) {
+    // Only while there is no mail at all yet, a filled list is there long before.
+    if (i % 60 === 0) void ${LOOKING};
+    await new Promise((r) => requestAnimationFrame(r));
+  }
   await new Promise((r) => requestAnimationFrame(r));
   return performance.timeOrigin + performance.now();
 })()`;
@@ -259,10 +269,6 @@ async function firstList(page) {
     }
   }
 }
-
-/** With --hidden no window gets in the way of whoever works on this computer. redpanda then stops
- * refreshing its lists, so it is told that someone is looking. */
-const LOOKING = `window.__TAURI_INTERNALS__.invoke("plugin:event|emit", { event: "ui:visible", payload: true })`;
 
 const HIDDEN = flag("--hidden") ? ["--background"] : [];
 
@@ -310,7 +316,10 @@ if (flag("--shot")) {
   await run.page.evaluate(`(${pageHelpers})()`);
   await run.page.evaluate(LOOKING);
   await sleep(4000);
-  if (flag("--eval")) await run.page.evaluate(value("--eval"));
+  if (flag("--eval")) {
+    const result = await run.page.evaluate(value("--eval"));
+    if (result !== undefined && typeof result !== "number") console.log(JSON.stringify(result, null, 1));
+  }
   await sleep(1500);
   await picture(run.page, value("--shot"));
   await quit(run);

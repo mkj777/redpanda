@@ -292,6 +292,8 @@ pub fn run() {
             // Hidden in the config, so a start with Windows never flashes the window.
             if after_update || !starts_hidden(&std::env::args().collect::<Vec<_>>()) {
                 tray::show_main(app.handle());
+            } else if let Some(window) = app.get_webview_window("main") {
+                tray::save_memory(&window, true);
             }
             // A mailto: link that started redpanda, picked up by the window once it is ready.
             app.manage(PendingMailto(std::sync::Mutex::new(default_mail::from_args(
