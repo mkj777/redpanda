@@ -58,7 +58,11 @@ impl Drop for Setup {
 }
 
 async fn setup(mails: usize) -> Setup {
-    let server = Server::new(ACCOUNTS, mails, Duration::from_millis(1));
+    setup_with(mails, 1).await
+}
+
+async fn setup_with(mails: usize, round_trip_ms: u64) -> Setup {
+    let server = Server::new(ACCOUNTS, mails, Duration::from_millis(round_trip_ms));
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(server.clone().serve(listener));
@@ -373,6 +377,42 @@ async fn marking_here_reaches_the_server() {
         assert!(left.iter().all(|m| !ids.contains(&m.id)));
     }
     tokio::time::sleep(Duration::from_millis(300)).await;
+    s.sync().await;
+    s.same("moved").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn moved_mail_does_not_come_back_with_a_sync_under_way() {
+    let s = setup_with(300, 15).await;
+    s.same("first sync").await;
+    let folders = s.app.list_folders(false).unwrap().folders;
+    let inbox = folders.iter().find(|f| f.role == "inbox").unwrap();
+    let trash = folders
+        .iter()
+        .find(|f| f.role == "trash" && f.account_id == inbox.account_id)
+        .unwrap();
+    let view = View::Folder { folder_id: inbox.id };
+    for round in 0..12 {
+        // The newest one: for a sync that looks at the folder now, it is news.
+        let newest = s.app.list_messages(&view, 0, 1, false).unwrap().items[0].id;
+        let uid = s
+            .app
+            .core
+            .db
+            .read(|c| Ok(queries::message_refs(c, &[newest])?[0].uid))
+            .unwrap();
+        s.app.sync_now(None);
+        tokio::time::sleep(Duration::from_millis(round * 9)).await;
+        s.app.move_messages(&[newest], trash.id, false).unwrap();
+        for _ in 0..40 {
+            let back = s.count(&format!(
+                "SELECT COUNT(*) FROM messages WHERE folder_id = {} AND uid = {uid}",
+                inbox.id
+            ));
+            assert_eq!(back, 0, "round {round}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
     s.sync().await;
     s.same("moved").await;
 }

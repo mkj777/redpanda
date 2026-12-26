@@ -712,6 +712,8 @@ impl App {
 
     fn remove_locally(&self, account_id: &str, folder_id: i64, msgs: &[MessageRef]) -> Result<()> {
         let unread = msgs.iter().filter(|m| !m.seen).count() as i64;
+        self.sync
+            .removing(account_id, folder_id, msgs.iter().map(|m| m.uid));
         self.core.db.with(|c| {
             let tx = c.transaction()?;
             queries::delete_messages(&tx, &msgs.iter().map(|m| m.id).collect::<Vec<_>>())?;

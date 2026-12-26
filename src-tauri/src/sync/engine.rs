@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use async_imap::types::{Fetch, Flag};
@@ -65,24 +65,50 @@ pub struct Actions {
     /// All of them. A sync uses it to tell whether a message missing here was dropped by mistake
     /// or by an action still on its way.
     pub all: Tracker,
-    /// Reading and starring only. Flags a sync read meanwhile are older than what is set here.
+    /// Only what changes flags or unread counts. What a sync read meanwhile is older than what is
+    /// set here.
     pub flags: Tracker,
+    /// Messages the user moved or deleted, by folder and UID. Until the server has done so they
+    /// look like new mail to a sync. They stay in here after that, since a sync may have read the
+    /// folder before; a UID is never used again.
+    removed: Mutex<HashSet<(i64, u32)>>,
 }
 
 impl Actions {
+    /// Called before the messages are removed from the database.
+    pub fn removing(&self, folder_id: i64, uids: impl Iterator<Item = u32>) {
+        self.removed().extend(uids.map(|uid| (folder_id, uid)));
+    }
+
+    /// The server did not do it, the messages are still there.
+    pub fn restored(&self, folder_id: i64, uids: &[u32]) {
+        let mut removed = self.removed();
+        for uid in uids {
+            removed.remove(&(folder_id, *uid));
+        }
+    }
+
+    fn removed(&self) -> MutexGuard<'_, HashSet<(i64, u32)>> {
+        self.removed.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn queued(&self, job: &Job) {
         self.all.queued();
-        if matches!(job, Job::SetFlag { .. }) {
+        if changes_flags(job) {
             self.flags.queued();
         }
     }
 
     pub fn done(&self, job: &Job) {
         self.all.done();
-        if matches!(job, Job::SetFlag { .. }) {
+        if changes_flags(job) {
             self.flags.done();
         }
     }
+}
+
+fn changes_flags(job: &Job) -> bool {
+    matches!(job, Job::SetFlag { .. } | Job::Move { .. } | Job::Expunge { .. })
 }
 
 #[derive(Default)]
@@ -366,6 +392,8 @@ async fn sync_folder_with(conn: &mut Conn, folder: &FolderRow, compare: bool) ->
     if reset {
         tracing::info!(folder = %folder.path, "UIDVALIDITY changed, resetting folder");
         core.db.with(|c| queries::reset_folder(c, folder.id))?;
+        // The UIDs are given out anew.
+        conn.actions.removed().retain(|(id, _)| *id != folder.id);
         known_max = None;
         changed = true;
     }
@@ -394,7 +422,7 @@ async fn sync_folder_with(conn: &mut Conn, folder: &FolderRow, compare: bool) ->
                 .filter_map(|f| f.uid)
                 .filter(|u| is_new(*u))
                 .count() as i64;
-            if store_fetches(&core, &account, folder, fetches, Some(max + 1)).await? > 0 {
+            if store_fetches(&core, &conn.actions, &account, folder, fetches, Some(max + 1)).await? > 0 {
                 core.mail_changed(&account.id, Some(folder.id));
                 changed = true;
             }
@@ -455,7 +483,7 @@ async fn sync_folder_with(conn: &mut Conn, folder: &FolderRow, compare: bool) ->
         for set in sets {
             let fetches = conn.fetch_headers(set, false).await?;
             let lowest = fetches.iter().filter_map(|f| f.uid).min();
-            if store_fetches(&core, &account, folder, fetches, None).await? > 0 {
+            if store_fetches(&core, &conn.actions, &account, folder, fetches, None).await? > 0 {
                 core.mail_changed(&account.id, Some(folder.id));
                 changed = true;
             }
@@ -599,7 +627,7 @@ async fn fetch_newest(conn: &mut Conn, folder: &FolderRow, mut uids: Vec<u32>, c
     if fetches.iter().filter(|f| f.uid.is_some()).count() < uids.len() {
         tracing::warn!(folder = %folder.path, asked = uids.len(), got = fetches.len(), "server left out messages");
     }
-    Ok(store_fetches(&core, &account, folder, fetches, None).await? > 0)
+    Ok(store_fetches(&core, &conn.actions, &account, folder, fetches, None).await? > 0)
 }
 
 fn flags_of(f: &Fetch) -> (bool, bool, bool) {
@@ -646,12 +674,14 @@ fn apply_flags(
 /// Parses header fetches and stores them. Returns the number of new messages.
 async fn store_fetches(
     core: &Arc<Core>,
+    actions: &Arc<Actions>,
     account: &Account,
     folder: &FolderRow,
     fetches: Vec<Fetch>,
     min_uid: Option<u32>,
 ) -> Result<usize> {
     let (core, account_id, folder) = (core.clone(), account.id.clone(), folder.clone());
+    let actions = actions.clone();
     tokio::task::spawn_blocking(move || {
         let is_sent = folder.role == "sent";
         let mut inserted = 0;
@@ -666,6 +696,11 @@ async fn store_fetches(
                 let tx = c.transaction()?;
                 let (mut inserted, mut unread) = (0, 0);
                 for m in &messages {
+                    // Asked under the lock: what is removed after this is removed from the
+                    // database as well.
+                    if actions.removed().contains(&(folder.id, m.uid)) {
+                        continue;
+                    }
                     if queries::upsert_message(&tx, m, is_sent)? {
                         inserted += 1;
                         unread += i64::from(!m.seen);
@@ -807,7 +842,7 @@ pub async fn load_older(conn: &mut Conn, folder_id: i64, batch: usize, previews:
     let more = !uids.is_empty();
     if let Some(&lowest) = next.first() {
         let fetches = fetch_headers_each(conn, &folder, &next, previews).await?;
-        store_fetches(&core, &account, &folder, fetches, None).await?;
+        store_fetches(&core, &conn.actions, &account, &folder, fetches, None).await?;
         // The batch is contiguous with the range above it, so the range now starts here. The
         // background and a scroll in the list can load the same folder at once, so the range
         // only ever grows.
@@ -1032,7 +1067,7 @@ async fn search_folder(
         missing.sort_unstable_by(|a, b| b.cmp(a));
         missing.truncate(MAX_SEARCH_FETCH);
         let fetches = conn.fetch_headers(uid_set(&missing), true).await?;
-        if store_fetches(&core, account, folder, fetches, None).await? > 0 {
+        if store_fetches(&core, &conn.actions, account, folder, fetches, None).await? > 0 {
             core.mail_changed(&account.id, Some(folder.id));
         }
     }
@@ -1098,7 +1133,7 @@ async fn search_all_mail(
         missing.sort_unstable_by(|a, b| b.cmp(a));
         missing.truncate(MAX_SEARCH_FETCH);
         let fetches = conn.fetch_headers(uid_set(&missing), true).await?;
-        if store_fetches(&core, account, all, fetches, None).await? > 0 {
+        if store_fetches(&core, &conn.actions, account, all, fetches, None).await? > 0 {
             core.mail_changed(&account.id, Some(all.id));
         }
         let stored = core.db.read(|c| queries::uids_for(c, all.id, &missing))?;
@@ -1148,7 +1183,7 @@ pub async fn refetch_uids(conn: &mut Conn, folder_id: i64, uids: &[u32]) -> Resu
     let folder = core.db.read(|c| queries::get_folder(c, folder_id))?;
     conn.ensure_selected(&folder.path, uids).await?;
     let fetches = conn.fetch_headers(uid_set(uids), true).await?;
-    store_fetches(&core, &account, &folder, fetches, None).await?;
+    store_fetches(&core, &conn.actions, &account, &folder, fetches, None).await?;
     core.mail_changed(&account.id, Some(folder.id));
     Ok(())
 }

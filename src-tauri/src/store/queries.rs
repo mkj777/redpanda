@@ -1158,12 +1158,29 @@ pub fn pending_text(c: &Connection, folder_id: i64, limit: usize) -> Result<Vec<
     Ok(rows)
 }
 
-/// What the background read of a message's text found.
+/// What the background read of a message's text found, ready to store.
 pub struct LoadedText {
-    pub message_id: i64,
-    /// `None` when the message has no readable text or could not be read.
-    pub text: Option<String>,
-    pub attachments: String,
+    message_id: i64,
+    /// What the search index gets. `None` when the message has no readable text or could not be
+    /// read.
+    text: Option<String>,
+    preview: Option<String>,
+    attachments: String,
+}
+
+impl LoadedText {
+    /// Does the slow part, so nobody has to wait for the database meanwhile.
+    pub fn new(message_id: i64, text: Option<&str>, attachments: String) -> LoadedText {
+        let text = text.map(str::trim).filter(|s| !s.is_empty());
+        LoadedText {
+            message_id,
+            text: text.map(index_text),
+            preview: text
+                .map(crate::mime::parse::clean_preview)
+                .filter(|p| !p.is_empty()),
+            attachments,
+        }
+    }
 }
 
 /// Puts loaded texts into the search index. A message opened in the meantime keeps the text from
@@ -1171,30 +1188,31 @@ pub struct LoadedText {
 /// bytes of a message is often raw HTML.
 pub fn save_texts(c: &Connection, texts: &[LoadedText]) -> Result<()> {
     for t in texts {
-        let text = t.text.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let updated = execute(
             c,
-            "UPDATE messages SET text_state = ?2 WHERE id = ?1 AND text_state = 0",
-            params![t.message_id, if text.is_some() { 1 } else { 2 }],
+            "UPDATE messages SET text_state = ?2, preview = COALESCE(?3, preview), \
+               has_attachments = has_attachments OR ?4 \
+             WHERE id = ?1 AND text_state = 0",
+            params![
+                t.message_id,
+                if t.text.is_some() { 1 } else { 2 },
+                t.preview,
+                !t.attachments.is_empty()
+            ],
         )?;
-        if updated == 0 {
-            continue;
-        }
-        let preview = text
-            .map(crate::mime::parse::clean_preview)
-            .filter(|p| !p.is_empty());
-        if let Some(p) = &preview {
+        if updated > 0 {
             execute(
                 c,
-                "UPDATE messages SET preview = ?2 WHERE id = ?1",
-                params![t.message_id, p],
+                "UPDATE messages_fts SET body = ?2, attachments = ?3, preview = COALESCE(?4, preview) \
+                 WHERE rowid = ?1",
+                params![
+                    t.message_id,
+                    t.text.as_deref().unwrap_or_default(),
+                    t.attachments,
+                    t.preview
+                ],
             )?;
         }
-        execute(
-        c,
-            "UPDATE messages_fts SET body = ?2, attachments = ?3, preview = COALESCE(?4, preview) WHERE rowid = ?1",
-            params![t.message_id, text.map(index_text).unwrap_or_default(), t.attachments, preview],
-        )?;
     }
     Ok(())
 }
@@ -1900,11 +1918,7 @@ mod tests {
                     .unwrap();
                 Ok((f.loaded_count, f.total_count))
             };
-            let text = |id: i64, text: Option<&str>| LoadedText {
-                message_id: id,
-                text: text.map(str::to_string),
-                attachments: String::new(),
-            };
+            let text = |id: i64, text: Option<&str>| LoadedText::new(id, text, String::new());
             update_folder_sync_state(c, inbox, &state(10))?;
             // A message counts once its text is in, or turned out to have none.
             assert_eq!(loaded(c)?, (0, 10));
@@ -1938,11 +1952,11 @@ mod tests {
             let ids: Vec<i64> = pending.iter().map(|(id, _)| *id).collect();
             save_texts(
                 c,
-                &[LoadedText {
-                    message_id: ids[0],
-                    text: Some("Dein neues MacBook Air ist da.".into()),
-                    attachments: "BD85386379.pdf".into(),
-                }],
+                &[LoadedText::new(
+                    ids[0],
+                    Some("Dein neues MacBook Air ist da."),
+                    "BD85386379.pdf".into(),
+                )],
             )?;
             let search = |c: &Connection, q: &str, hits: &[(i64, u32)]| -> Result<Vec<i64>> {
                 let view = View::Search { query: q.into() };
@@ -1965,14 +1979,7 @@ mod tests {
             expected.sort();
             assert_eq!(both, expected);
             // A text from the background never replaces the full body of an opened message.
-            save_texts(
-                c,
-                &[LoadedText {
-                    message_id: ids[0],
-                    text: Some("anders".into()),
-                    attachments: String::new(),
-                }],
-            )?;
+            save_texts(c, &[LoadedText::new(ids[0], Some("anders"), String::new())])?;
             assert_eq!(search(c, "anders", &[])?, Vec::<i64>::new());
             Ok(())
         })

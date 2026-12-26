@@ -277,6 +277,14 @@ impl SyncManager {
             .map_err(|_| AppError::Other("sync worker stopped".into()))?
     }
 
+    /// To be called before messages that a job will move or delete are removed from the database, so
+    /// that a sync under way does not bring them back.
+    pub fn removing(&self, account_id: &str, folder_id: i64, uids: impl Iterator<Item = u32>) {
+        if let Some((_, actions)) = self.jobs_tx(account_id) {
+            actions.removing(folder_id, uids);
+        }
+    }
+
     /// A handle for queueing jobs from a spawned task.
     pub fn sender(&self, account_id: &str) -> Option<impl Fn(Job) + Send + 'static> {
         let (tx, actions) = self.jobs_tx(account_id)?;
@@ -382,6 +390,7 @@ async fn interactive_worker(
                 // Undo the optimistic local change.
                 match &job {
                     Job::Move { folder_id, uids, .. } | Job::Expunge { folder_id, uids } => {
+                        conn.actions.restored(*folder_id, uids);
                         let _ = engine::refetch_uids(&mut conn, *folder_id, uids).await;
                     }
                     Job::SetFlag { folder_id, .. } => undo_flags = Some(*folder_id),

@@ -331,12 +331,12 @@ async fn load_texts(
         while !jobs.is_empty() {
             let texts: Vec<LoadedText> = jobs
                 .drain(..jobs.len().min(STORE_BATCH))
-                .map(|(message_id, text, names)| LoadedText {
-                    message_id,
-                    text: text.and_then(|(bytes, part)| {
+                .map(|(id, text, names)| {
+                    let text = text.and_then(|(bytes, part)| {
                         part_text(&bytes, &part.subtype, part.charset.as_deref(), &part.encoding)
-                    }),
-                    attachments: queries::attachment_names(names.iter().map(String::as_str)),
+                    });
+                    let names = queries::attachment_names(names.iter().map(String::as_str));
+                    LoadedText::new(id, text.as_deref(), names)
                 })
                 .collect();
             db.with_low_priority(|c| {

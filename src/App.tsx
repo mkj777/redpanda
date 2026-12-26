@@ -100,16 +100,17 @@ function useBackendEvents() {
   const [ready, setReady] = useState(false);
   useEffect(() => {
     const mail = useMail.getState();
-    let away = false;
-    if (isTauri) void getCurrentWindow().isVisible().then((visible) => (away = !visible), () => undefined);
     // In the notification area nobody sees the lists. They catch up when the window comes back.
+    let away: boolean | undefined;
+    // What the window says later is newer than this answer.
+    if (isTauri) void getCurrentWindow().isVisible().then((visible) => (away ??= !visible), () => undefined);
     const refresh = refresher(
       (changes) => {
         const { view, folders } = useMail.getState();
         const list = changes.some((c) => concerns(c, view, folders));
         return Promise.all([mail.refreshFolders(), list && mail.refreshList()]);
       },
-      () => document.hidden || away,
+      () => document.hidden || away === true,
     );
     document.addEventListener("visibilitychange", refresh.resume);
     const subs = [
