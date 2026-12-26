@@ -4,7 +4,9 @@
 //   node scripts/bench-app.mjs --exe <redpanda.exe> --bench <bench.exe> --data <folder> [--runs 10]
 //   node scripts/bench-app.mjs ... --first-sync   starts without any mail and works during the first sync
 //   node scripts/bench-app.mjs ... --only open,search   just these of start, open, search, sync, rest
-//   node scripts/bench-app.mjs ... --shot <png>   only takes a picture of the window
+//   node scripts/bench-app.mjs ... --shot <png> [--eval <js>]   only takes a picture of the window
+//   node scripts/bench-app.mjs ... --keep   only starts the app; commands for the server on stdin
+//   --mails 3000 for a smaller mailbox, --hidden without a window, --lang de, --theme light
 //
 // <folder> is one that `bench seed` filled. The app gets a copy of it in a profile of its own
 // ("bench", see REDPANDA_PROFILE in src-tauri/src/lib.rs), so an installed redpanda, its database
@@ -13,6 +15,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import readline from "node:readline";
 
 const args = process.argv.slice(2);
 const flag = (name) => args.includes(name);
@@ -24,6 +27,7 @@ const runs = Number(value("--runs", 10));
 const only = value("--only", "start,open,search,sync,rest").split(",");
 const part = (name) => only.includes(name);
 const rtt = value("--rtt", "20");
+const mails = flag("--mails") ? ["--mails", value("--mails")] : [];
 const firstSync = flag("--first-sync");
 const DEBUG_PORT = Number(value("--debug-port", 9444));
 const PORT = 14300;
@@ -72,7 +76,7 @@ async function reportUsage(name, pid, seconds) {
 }
 
 async function startServer() {
-  const p = spawn(bench, ["serve", "--rtt", rtt, "--port", String(PORT)], { stdio: ["ignore", "pipe", "inherit"] });
+  const p = spawn(bench, ["serve", "--rtt", rtt, "--port", String(PORT), ...mails], { stdio: ["ignore", "pipe", "inherit"] });
   started.push(p);
   await new Promise((r) => p.stdout.once("data", r));
   const socket = net.connect(PORT + 1, "127.0.0.1");
@@ -274,10 +278,37 @@ async function picture(page, file) {
   writeFileSync(file, Buffer.from(png, "base64"));
 }
 
+/** Language and look, as the settings dialog stores them. */
+async function dress(page) {
+  const state = {};
+  if (flag("--lang")) state.language = value("--lang");
+  if (flag("--theme")) state.theme = value("--theme");
+  if (!Object.keys(state).length) return;
+  await page.evaluate(`localStorage.setItem("redpanda-settings", ${JSON.stringify(JSON.stringify({ state, version: 0 }))}); location.reload()`);
+  await sleep(500);
+  await firstList(page);
+}
+
+if (flag("--keep")) {
+  const run = await launch(HIDDEN);
+  await firstList(run.page);
+  await dress(run.page);
+  await run.page.evaluate(`(${pageHelpers})()`);
+  console.log('running; "deliver 0 2" has two mails arrive in the first account, Ctrl+C ends');
+  process.on("SIGINT", () => process.exit(0));
+  run.app.once("exit", () => process.exit(0));
+  for await (const line of readline.createInterface({ input: process.stdin })) {
+    if (line.trim()) console.log(JSON.stringify(await server(line.trim())));
+  }
+  process.exit(0);
+}
+
 if (flag("--shot")) {
   const run = await launch(HIDDEN);
   await firstList(run.page);
+  await dress(run.page);
   await run.page.evaluate(`(${pageHelpers})()`);
+  await run.page.evaluate(LOOKING);
   await sleep(4000);
   if (flag("--eval")) await run.page.evaluate(value("--eval"));
   await sleep(1500);

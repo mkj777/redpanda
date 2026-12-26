@@ -285,7 +285,7 @@ export function MessageList() {
   }, [view]);
 
   useEffect(() => {
-    const id = setTimeout(() => search(query), 200);
+    const id = setTimeout(() => search(query), 60);
     return () => clearTimeout(id);
   }, [query, search]);
 

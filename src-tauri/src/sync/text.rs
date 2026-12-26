@@ -246,6 +246,15 @@ pub async fn text_step(conn: &mut Conn, state: &mut FillIn) -> Result<bool> {
     Ok(false)
 }
 
+/// The messages whose text has the same part number.
+struct Section {
+    path: Vec<u32>,
+    /// UIDs, split so that no request asks for more than `TEXT_REQUEST`.
+    requests: Vec<Vec<u32>>,
+    /// Bytes in the last of `requests`.
+    octets: u64,
+}
+
 async fn load_texts(
     conn: &mut Conn,
     folder: &FolderRow,
@@ -264,24 +273,26 @@ async fn load_texts(
     }
 
     // One request per part number, most messages share theirs ("1" or "1.1").
-    let mut groups: BTreeMap<String, (Vec<u32>, Vec<Vec<u32>>, u64)> = BTreeMap::new();
+    let mut groups: BTreeMap<String, Section> = BTreeMap::new();
     for (uid, p) in &plans {
         if let Some(part) = p.text.as_ref().filter(|t| t.octets <= MAX_TEXT_PART) {
-            let (_, requests, octets) = groups
-                .entry(part.section())
-                .or_insert_with(|| (part.path.clone(), vec![Vec::new()], 0));
-            if *octets + u64::from(part.octets) > TEXT_REQUEST && *octets > 0 {
-                requests.push(Vec::new());
-                *octets = 0;
+            let group = groups.entry(part.section()).or_insert_with(|| Section {
+                path: part.path.clone(),
+                requests: vec![Vec::new()],
+                octets: 0,
+            });
+            if group.octets + u64::from(part.octets) > TEXT_REQUEST && group.octets > 0 {
+                group.requests.push(Vec::new());
+                group.octets = 0;
             }
-            *octets += u64::from(part.octets);
-            requests.last_mut().expect("never empty").push(*uid);
+            group.octets += u64::from(part.octets);
+            group.requests.last_mut().expect("never empty").push(*uid);
         }
     }
     let mut raw: HashMap<u32, Vec<u8>> = HashMap::new();
-    for (section, (path, requests, _)) in groups {
-        let wanted = SectionPath::Part(path, None);
-        for uids in requests {
+    for (section, group) in groups {
+        let wanted = SectionPath::Part(group.path, None);
+        for uids in group.requests {
             let (fetches, failed) =
                 fetch_each(conn, folder, &uids, &format!("(UID BODY.PEEK[{section}])")).await?;
             unreadable.extend(failed);

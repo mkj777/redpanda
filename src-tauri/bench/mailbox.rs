@@ -529,7 +529,7 @@ fn quoted_printable(s: &str) -> String {
 fn file(m: &Mail) -> String {
     let mut rng = Rng::new(m.no as u64 ^ 0x66);
     // Mostly small documents, now and then a very large one.
-    let len = if m.no % 97 == 0 {
+    let len = if m.no.is_multiple_of(97) {
         6_000_000
     } else {
         20_000 + rng.below(200_000)

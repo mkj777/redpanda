@@ -19,3 +19,8 @@ CREATE INDEX messages_message_id ON messages (message_id) WHERE message_id IS NO
 -- account and date, which nothing else used.
 CREATE INDEX messages_sender ON messages (account_id, from_addr COLLATE NOCASE);
 DROP INDEX messages_account_date;
+
+-- The newsletter senders with their counts, again without reading the messages themselves.
+DROP INDEX messages_unsubscribe;
+CREATE INDEX messages_newsletters ON messages (account_id, from_addr, folder_id, date, message_id)
+    WHERE unsubscribe IS NOT NULL;

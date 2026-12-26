@@ -361,7 +361,7 @@ impl App {
         imap_conn::verify_login(&input.imap, &username, &secret).await?;
         smtp::verify_login(&input.smtp, &username, &secret).await?;
 
-        let count = self.core.db.read(|c| queries::list_accounts(c))?.len();
+        let count = self.core.db.read(queries::list_accounts)?.len();
         let display_name = if input.display_name.trim().is_empty() {
             email.split('@').next().unwrap_or_default().to_string()
         } else {
@@ -528,7 +528,7 @@ impl App {
     /// What the servers of all accounts find, each on its own search connection. Accounts that
     /// fail or take too long add nothing.
     async fn server_hits_for(&self, query: &str) -> Result<Vec<Hit>> {
-        let accounts = self.core.db.read(|c| queries::list_accounts(c))?;
+        let accounts = self.core.db.read(queries::list_accounts)?;
         let runs = accounts.iter().map(|a| async move {
             match tokio::time::timeout(SERVER_SEARCH_TIMEOUT, self.sync.search(&a.id, query)).await {
                 Ok(Ok(hits)) => hits,
@@ -934,7 +934,7 @@ impl App {
 
     /// The download list, newest first, with whether each file is still there.
     pub fn list_downloads(&self) -> Result<Vec<Download>> {
-        let mut list = self.core.db.read(|c| queries::list_downloads(c))?;
+        let mut list = self.core.db.read(queries::list_downloads)?;
         for d in &mut list {
             d.exists = Path::new(&d.path).is_file();
         }
@@ -1221,7 +1221,7 @@ impl App {
     }
 
     pub fn list_drafts(&self) -> Result<Vec<Draft>> {
-        self.core.db.read(|c| queries::list_drafts(c))
+        self.core.db.read(queries::list_drafts)
     }
 
     pub fn get_draft(&self, id: i64) -> Result<Draft> {

@@ -582,8 +582,9 @@ async fn sync(o: &Options) -> Result<(), Fail> {
     println!(
         "  {:<44} {:>9.0} ms",
         "a new mail, from the server to the list",
-        median(arrivals)
+        median(arrivals.clone())
     );
+    println!("    each: {arrivals:?}");
 
     // Nobody touches anything.
     tokio::time::sleep(Duration::from_secs(20)).await;

@@ -1,6 +1,7 @@
 //! All SQL lives here. Functions take `&Connection` so callers decide about transactions.
 
-use std::collections::HashSet;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
 
@@ -1235,7 +1236,7 @@ pub fn hits_by_message_id(
     c: &Connection,
     account_id: &str,
     message_ids: &[String],
-) -> Result<std::collections::HashMap<String, (i64, u32)>> {
+) -> Result<HashMap<String, (i64, u32)>> {
     let list = serde_json::to_string(message_ids)?;
     let mut stmt = c.prepare_cached(
         "SELECT m.message_id, m.folder_id, m.uid FROM messages m INDEXED BY messages_message_id JOIN folders f ON f.id = m.folder_id \
@@ -1413,49 +1414,101 @@ pub fn mark_unsubscribed(c: &Connection, account_id: &str, sender: &str, method:
 /// of those on top, then the quiet ones, newest first. `recent_since` starts the window for
 /// [`Subscription::recent`].
 pub fn list_subscriptions(c: &Connection, recent_since: i64, active_since: i64) -> Result<Vec<Subscription>> {
-    // Copies of one message in several folders (Gmail labels) count once, as in the list.
-    let sql = format!(
-        "WITH v AS ( \
-           SELECT m.id, m.account_id, m.from_name, m.from_addr, m.date, m.unsubscribe, \
-             ROW_NUMBER() OVER ( \
-               PARTITION BY m.account_id, COALESCE(m.message_id, 'local:' || m.id) ORDER BY m.id) AS dup \
-           FROM messages m \
-           WHERE m.unsubscribe IS NOT NULL AND m.from_addr IS NOT NULL \
-             AND m.folder_id IN ({VISIBLE_FOLDERS} AND role NOT IN ('sent', 'drafts')) \
-         ), s AS ( \
-           SELECT v.*, u.at AS unsubscribed_at, \
-             ROW_NUMBER() OVER (PARTITION BY v.account_id, lower(v.from_addr) ORDER BY v.date DESC, v.id DESC) AS rn, \
-             COUNT(*) OVER (PARTITION BY v.account_id, lower(v.from_addr)) AS total, \
-             SUM(v.date >= ?1) OVER (PARTITION BY v.account_id, lower(v.from_addr)) AS recent, \
-             SUM(u.at IS NOT NULL AND v.date > u.at) OVER (PARTITION BY v.account_id, lower(v.from_addr)) AS since \
-           FROM v LEFT JOIN unsubscribed u ON u.account_id = v.account_id AND u.sender = v.from_addr \
-           WHERE v.dup = 1 \
-         ) \
-         SELECT id, account_id, from_name, from_addr, date, unsubscribe, unsubscribed_at, total, recent, since \
-         FROM s WHERE rn = 1 \
-         ORDER BY date >= ?2 DESC, recent DESC, date DESC"
-    );
-    let mut stmt = c.prepare_cached(&sql)?;
-    let rows = stmt.query_map([recent_since, active_since], |r| {
-        Ok((
-            r.get::<_, i64>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, Option<String>>(2)?,
-            r.get::<_, String>(3)?,
-            r.get::<_, i64>(4)?,
-            r.get::<_, String>(5)?,
-            r.get::<_, Option<i64>>(6)?,
-            r.get::<_, i64>(7)?,
-            r.get::<_, i64>(8)?,
-            r.get::<_, i64>(9)?,
-        ))
-    })?;
+    #[derive(Default)]
+    struct Sender {
+        /// Date and id of the newest mail.
+        latest: (i64, i64),
+        total: i64,
+        recent: i64,
+        since: i64,
+        unsubscribed_at: Option<i64>,
+    }
+    let mut unsubscribed: HashMap<(String, String), i64> = HashMap::new();
+    let mut stmt = c.prepare_cached("SELECT account_id, sender, at FROM unsubscribed")?;
+    let mut rows = stmt.query([])?;
+    while let Some(r) = rows.next()? {
+        let sender = r.get::<_, String>(1)?.to_ascii_lowercase();
+        unsubscribed.insert((r.get(0)?, sender), r.get(2)?);
+    }
+
+    // Everything but the newest mail of a sender comes from the index alone.
+    let mut senders: Vec<Sender> = Vec::new();
+    for account in list_accounts(c)? {
+        let mut stmt = c.prepare_cached(&format!(
+            "SELECT id, from_addr, date, message_id FROM messages INDEXED BY messages_newsletters \
+             WHERE unsubscribe IS NOT NULL AND account_id = ?1 AND from_addr IS NOT NULL \
+               AND folder_id IN ({VISIBLE_FOLDERS} AND role NOT IN ('sent', 'drafts'))"
+        ))?;
+        let mut rows = stmt.query([&account.id])?;
+        let mut index: HashMap<String, usize> = HashMap::new();
+        // Copies of one message in several folders (Gmail labels) count once, as in the list: the
+        // first one stored.
+        let mut copies: HashMap<String, usize> = HashMap::new();
+        let mut mails: Vec<(i64, i64, usize)> = Vec::new();
+        let mut last: Option<(String, usize)> = None;
+        while let Some(r) = rows.next()? {
+            let id: i64 = r.get(0)?;
+            let address = r.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
+            let sender = match &last {
+                Some((a, i)) if a == address => *i,
+                _ => {
+                    let next = senders.len();
+                    let i = *index.entry(address.to_ascii_lowercase()).or_insert(next);
+                    if i == next {
+                        let key = (account.id.clone(), address.to_ascii_lowercase());
+                        senders.push(Sender {
+                            unsubscribed_at: unsubscribed.get(&key).copied(),
+                            ..Sender::default()
+                        });
+                    }
+                    last = Some((address.to_string(), i));
+                    i
+                }
+            };
+            let mail = (id, r.get(2)?, sender);
+            if let Some(message_id) = r.get::<_, Option<String>>(3)? {
+                match copies.entry(message_id) {
+                    Entry::Occupied(e) => {
+                        let known = &mut mails[*e.get()];
+                        if id < known.0 {
+                            *known = mail;
+                        }
+                        continue;
+                    }
+                    Entry::Vacant(e) => e.insert(mails.len()),
+                };
+            }
+            mails.push(mail);
+        }
+        for (id, date, sender) in mails {
+            let s = &mut senders[sender];
+            s.latest = if s.total == 0 {
+                (date, id)
+            } else {
+                s.latest.max((date, id))
+            };
+            s.total += 1;
+            s.recent += i64::from(date >= recent_since);
+            s.since += i64::from(s.unsubscribed_at.is_some_and(|at| date > at));
+        }
+    }
+    senders.retain(|s| s.total > 0);
+    senders.sort_by_key(|s| {
+        let (date, id) = s.latest;
+        std::cmp::Reverse((date >= active_since, s.recent, date, id))
+    });
+
     let mut out = Vec::new();
-    for row in rows {
-        let (latest_id, account_id, name, email, last_date, json, at, total, recent, since) = row?;
+    let mut stmt =
+        c.prepare_cached("SELECT account_id, from_name, from_addr, unsubscribe FROM messages WHERE id = ?1")?;
+    for s in senders {
+        let (last_date, latest_id) = s.latest;
+        let (account_id, name, email, json) = stmt.query_row([latest_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, String>(3)?))
+        })?;
         let Some(info) = serde_json::from_str::<Unsubscribe>(&json)
             .ok()
-            .and_then(|u| u.info(at))
+            .and_then(|u| u.info(s.unsubscribed_at))
         else {
             continue;
         };
@@ -1464,10 +1517,10 @@ pub fn list_subscriptions(c: &Connection, recent_since: i64, active_since: i64) 
             sender: Address { name, email },
             latest_id,
             last_date,
-            total,
-            recent,
+            total: s.total,
+            recent: s.recent,
             active: last_date >= active_since,
-            since_unsubscribed: since,
+            since_unsubscribed: s.since,
             unsubscribe: info,
         });
     }

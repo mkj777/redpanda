@@ -516,9 +516,8 @@ async fn compare_flags(conn: &mut Conn, folder: &FolderRow) -> Result<(bool, Has
     let core = conn.core.clone();
     let flags = conn.actions.flags.mark();
     let session = conn.session.as_mut().expect("selected");
-    let unseen = session.uid_search("UNSEEN").await?;
-    let flagged = session.uid_search("FLAGGED").await?;
-    let answered = session.uid_search("ANSWERED").await?;
+    let [unseen, flagged, answered] =
+        imap_conn::uid_searches(session, ["UNSEEN", "FLAGGED", "ANSWERED"]).await?;
     let differ = core.db.read(|c| {
         let mut differ = HashSet::new();
         for (mark, server) in [

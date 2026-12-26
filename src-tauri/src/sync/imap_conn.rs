@@ -1,9 +1,11 @@
 //! Connecting and logging in to IMAP servers over TLS, STARTTLS or (local only) plain TCP.
 
+use std::collections::HashSet;
 use std::fmt::Debug;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use async_imap::imap_proto::{MailboxDatum, Response, Status};
 use async_imap::types::Mailbox;
 use futures::TryStreamExt;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -244,6 +246,47 @@ where
     S: futures::Stream<Item = async_imap::error::Result<T>>,
 {
     Ok(stream.try_collect::<Vec<T>>().await?)
+}
+
+/// The UIDs for each of several searches in the selected folder, in one round trip: all commands go
+/// out at once. The server answers them one after the other, as RFC 3501 5.5 asks for commands
+/// whose answers could be mixed up.
+pub async fn uid_searches<const N: usize>(
+    session: &mut Session,
+    queries: [&str; N],
+) -> Result<[HashSet<u32>; N]> {
+    let mut tags = Vec::with_capacity(N);
+    for query in queries {
+        tags.push(session.run_command(format!("UID SEARCH {query}")).await?);
+    }
+    let mut found = std::array::from_fn(|_| HashSet::new());
+    let mut refused = None;
+    for (tag, uids) in tags.iter().zip(&mut found) {
+        loop {
+            let response = session
+                .read_response()
+                .await
+                .ok_or_else(|| AppError::Network("server closed the connection".into()))??;
+            match response.parsed() {
+                Response::MailboxData(MailboxDatum::Search(list)) => uids.extend(list),
+                Response::Done {
+                    tag: done,
+                    status,
+                    information,
+                    ..
+                } if done == tag => {
+                    // The other answers still have to be read.
+                    if *status != Status::Ok {
+                        let why = information.as_deref().unwrap_or("search refused");
+                        refused = Some(AppError::Imap(why.to_string()));
+                    }
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+    refused.map_or(Ok(found), Err)
 }
 
 /// Formats UIDs as a compact IMAP sequence set, e.g. `1:3,7,9:12`.

@@ -147,7 +147,7 @@ impl SyncManager {
     }
 
     pub fn start_all(&self) -> Result<()> {
-        let accounts = self.core.db.read(|c| queries::list_accounts(c))?;
+        let accounts = self.core.db.read(queries::list_accounts)?;
         for a in accounts {
             self.start(&a.id);
         }
