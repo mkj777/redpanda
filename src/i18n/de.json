@@ -230,7 +230,15 @@
     "username": "Benutzername",
     "checking": "Verbindung wird geprüft",
     "connect": "Konto hinzufügen",
-    "added": "{{email}} hinzugefügt. Die Synchronisierung läuft."
+    "added": "{{email}} hinzugefügt. Die Synchronisierung läuft.",
+    "clientIdNeeded": "Dieser Build von redpanda hat keine Client-ID für Microsoft. Trage eine eigene ein, um dich anzumelden.",
+    "clientId": "Client-ID der App",
+    "clientIdInvalid": "Eine Client-ID sieht so aus: 1a2b3c4d-0000-0000-0000-1a2b3c4d5e6f",
+    "useClientId": "Eigene Client-ID verwenden",
+    "orgWaiting": "Verlangt Microsoft die Genehmigung eines Administrators, muss die IT deiner Organisation redpanda zulassen.",
+    "copyRequest": "Anfrage an die IT kopieren",
+    "request": "Hallo,\n\nich möchte mein E-Mail-Konto im Mailprogramm redpanda (https://github.com/mkj777/redpanda) nutzen. Microsoft verlangt dafür die Zustimmung eines Administrators.\n\nClient-ID: {{clientId}}\nDelegierte Berechtigungen: IMAP.AccessAsUser.All, SMTP.Send, offline_access, openid, email\n\nHier kann ein Administrator zustimmen:\n{{url}}\n\nDie Zustimmung gilt für die ganze Organisation, lässt sich in Entra aber auf einzelne Personen beschränken. redpanda greift nur auf das Postfach zu, mit dem sich jemand anmeldet, und speichert die Mails auf dessen Rechner. Für das Postfach müssen IMAP und authentifiziertes SMTP eingeschaltet sein.\n\nVielen Dank",
+    "addedReadOnly": "{{email}} hinzugefügt. Lesen geht, aber deine Organisation sperrt das Senden über SMTP."
   },
   "hint": {
     "google_app_password": "Für die Anmeldung mit Passwort brauchst du die Bestätigung in zwei Schritten und ein <url>App-Passwort aus deinem Google-Konto</url>.",
@@ -415,6 +423,11 @@
     "auth": "Anmeldung fehlgeschlagen. Prüfe Benutzername und Passwort.",
     "auth_required": "Für dieses Konto musst du dich erneut anmelden.",
     "oauth_not_configured": "Für diesen Anbieter ist keine OAuth-Client-ID eingerichtet.",
+    "org_consent": "Microsoft hat redpanda keinen Zugriff gegeben. Stand dort, dass ein Administrator zustimmen muss, schick der IT deiner Organisation eine Anfrage.",
+    "org_blocked": "Deine Organisation lässt diese Anmeldung nicht zu. Frag ihre IT, ob du redpanda auf diesem Gerät nutzen darfst.",
+    "oauth_client": "Microsoft nimmt diese Client-ID nicht an. Prüfe sie und die Einstellungen der App in Entra.",
+    "imap_disabled": "Die Anmeldung hat geklappt, aber das Postfach lässt IMAP nicht zu. Bitte die IT deiner Organisation, IMAP dafür einzuschalten.",
+    "smtp_disabled": "Deine Organisation sperrt das Senden über SMTP. Bitte ihre IT, authentifiziertes SMTP für dein Postfach einzuschalten.",
     "secrets": "Auf die Windows-Anmeldeinformationsverwaltung konnte nicht zugegriffen werden.",
     "not_found": "Die Nachricht existiert auf dem Server nicht mehr.",
     "no_archive_folder": "Dieses Konto hat keinen Archivordner.",

@@ -230,7 +230,15 @@
     "username": "Username",
     "checking": "Checking connection",
     "connect": "Add account",
-    "added": "{{email}} added. Syncing now."
+    "added": "{{email}} added. Syncing now.",
+    "clientIdNeeded": "This build of redpanda has no Microsoft client ID. Enter your own to sign in.",
+    "clientId": "Client ID of the app",
+    "clientIdInvalid": "A client ID looks like this: 1a2b3c4d-0000-0000-0000-1a2b3c4d5e6f",
+    "useClientId": "Use your own client ID",
+    "orgWaiting": "If Microsoft asks for an administrator's approval, your organization's IT has to allow redpanda.",
+    "copyRequest": "Copy a request for your IT",
+    "request": "Hello,\n\nI would like to use my email account in the mail client redpanda (https://github.com/mkj777/redpanda). Microsoft requires an administrator's consent for that.\n\nClient ID: {{clientId}}\nDelegated permissions: IMAP.AccessAsUser.All, SMTP.Send, offline_access, openid, email\n\nAn administrator can give consent here:\n{{url}}\n\nThe consent covers the whole organization, but can be limited to certain people in Entra. redpanda only accesses the mailbox someone signs in with and keeps the mail on their computer. The mailbox needs IMAP and authenticated SMTP switched on.\n\nThank you",
+    "addedReadOnly": "{{email}} added. You can read, but your organization blocks sending over SMTP."
   },
   "hint": {
     "google_app_password": "Signing in with a password needs 2-step verification and an <url>app password from your Google account</url>.",
@@ -415,6 +423,11 @@
     "auth": "Sign-in failed. Check the username and password.",
     "auth_required": "This account needs you to sign in again.",
     "oauth_not_configured": "No OAuth client ID is configured for this provider.",
+    "org_consent": "Microsoft gave redpanda no access. If it said that an administrator has to approve, send your organization's IT a request.",
+    "org_blocked": "Your organization does not allow this sign-in. Ask its IT whether you can use redpanda on this device.",
+    "oauth_client": "Microsoft does not accept this client ID. Check it and the app's settings in Entra.",
+    "imap_disabled": "The sign-in worked, but the mailbox does not allow IMAP. Ask your organization's IT to turn on IMAP for it.",
+    "smtp_disabled": "Your organization blocks sending over SMTP. Ask its IT to turn on authenticated SMTP for your mailbox.",
     "secrets": "The Windows Credential Manager could not be accessed.",
     "not_found": "The message no longer exists on the server.",
     "no_archive_folder": "This account has no archive folder.",

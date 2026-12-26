@@ -8,7 +8,9 @@ use tauri_plugin_opener::OpenerExt;
 use crate::accounts::discovery::DiscoveryResult;
 use crate::error::{AppError, Result};
 use crate::model::*;
-use crate::service::{AccountView, App, AppSettings, FlagKind, FolderList, NewAccountInput, OAuthStatus};
+use crate::service::{
+    AccountView, AddedAccount, App, AppSettings, FlagKind, FolderList, NewAccountInput, OAuthStatus,
+};
 
 type AppState<'a> = State<'a, Arc<App>>;
 
@@ -36,7 +38,11 @@ pub fn oauth_status(state: AppState<'_>) -> OAuthStatus {
 }
 
 #[tauri::command]
-pub async fn add_account(app: AppHandle, state: AppState<'_>, input: NewAccountInput) -> Result<AccountView> {
+pub async fn add_account(
+    app: AppHandle,
+    state: AppState<'_>,
+    input: NewAccountInput,
+) -> Result<AddedAccount> {
     state.add_account(input, opener(&app)).await
 }
 
