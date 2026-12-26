@@ -19,6 +19,7 @@ use crate::error::{AppError, Result};
 use crate::mime;
 use crate::model::*;
 use crate::send::{compose, smtp};
+use crate::store::list::{list_messages_with, Place};
 use crate::store::queries::{self, MessageRef};
 use crate::sync::engine::Hit;
 use crate::sync::{imap_conn, Job, RawMail, SyncManager};
@@ -71,7 +72,7 @@ pub struct OAuthStatus {
     pub config_path: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FlagKind {
     Seen,
@@ -146,7 +147,7 @@ impl App {
         // Opened mails: their text is made again from the stored message.
         let mut after = 0;
         loop {
-            let batch = db.with(|c| queries::stored_messages(c, after, 50))?;
+            let batch = db.read(|c| queries::stored_messages(c, after, 50))?;
             let Some(last) = batch.last() else { break };
             after = last.0;
             let texts: Vec<_> = batch
@@ -175,7 +176,7 @@ impl App {
         }
         let mut after = 0;
         loop {
-            let batch = db.with(|c| queries::preview_sources(c, after, 500))?;
+            let batch = db.read(|c| queries::preview_sources(c, after, 500))?;
             let Some(last) = batch.last() else { break };
             after = last.0;
             db.with(|c| {
@@ -224,8 +225,9 @@ impl App {
         {
             return Ok(());
         }
-        let bodies = db.with(|c| queries::html_bodies(c))?;
-        for (id, raw) in bodies {
+        let mut after = 0;
+        while let Some((id, raw)) = db.read(|c| queries::next_html_body(c, after))? {
+            after = id;
             let parsed = mime::parse::parse_body(&raw);
             db.with(|c| queries::update_html(c, id, parsed.html.as_deref(), parsed.has_remote))?;
         }
@@ -236,7 +238,7 @@ impl App {
     // Accounts
 
     pub fn list_accounts(&self) -> Result<Vec<AccountView>> {
-        self.core.db.with(|c| {
+        self.core.db.read(|c| {
             let mut out = Vec::new();
             for account in queries::list_accounts(c)? {
                 let status = self.sync.status(&account.id);
@@ -351,7 +353,7 @@ impl App {
         if self
             .core
             .db
-            .with(|c| queries::account_exists_for_email(c, &email))?
+            .read(|c| queries::account_exists_for_email(c, &email))?
         {
             return Err(AppError::Invalid(format!("{email} is already set up")));
         }
@@ -359,7 +361,7 @@ impl App {
         imap_conn::verify_login(&input.imap, &username, &secret).await?;
         smtp::verify_login(&input.smtp, &username, &secret).await?;
 
-        let count = self.core.db.with(|c| queries::list_accounts(c))?.len();
+        let count = self.core.db.read(|c| queries::list_accounts(c))?.len();
         let display_name = if input.display_name.trim().is_empty() {
             email.split('@').next().unwrap_or_default().to_string()
         } else {
@@ -400,7 +402,7 @@ impl App {
         password: Option<String>,
         open: impl FnOnce(&str) -> Result<()>,
     ) -> Result<()> {
-        let account = self.core.db.with(|c| queries::get_account(c, account_id))?;
+        let account = self.core.db.read(|c| queries::get_account(c, account_id))?;
         let (secret, stored) = match OAuthProvider::from_auth_type(account.auth_type) {
             Some(p) => {
                 let tokens = self.run_oauth(p, Some(&account.email), open).await?;
@@ -459,7 +461,7 @@ impl App {
     }
 
     pub fn list_folders(&self, threads: bool) -> Result<FolderList> {
-        self.core.db.with(|c| {
+        self.core.db.read(|c| {
             Ok(FolderList {
                 folders: queries::list_folders(c, threads)?,
                 unified: queries::unified_counts(c, threads)?,
@@ -468,6 +470,19 @@ impl App {
     }
 
     pub fn list_messages(&self, view: &View, offset: u32, limit: u32, threads: bool) -> Result<MessagePage> {
+        self.list_messages_after(view, None, offset, limit, threads)
+    }
+
+    /// Like `list_messages`, for the rows after the one at `after`. Going on from there costs the
+    /// same however far down the list is, and rows that came in on top do not shift the page.
+    pub fn list_messages_after(
+        &self,
+        view: &View,
+        after: Option<Place>,
+        offset: u32,
+        limit: u32,
+        threads: bool,
+    ) -> Result<MessagePage> {
         let hits = match view {
             View::Search { query } => self
                 .server_hits
@@ -479,7 +494,7 @@ impl App {
         };
         self.core
             .db
-            .with(|c| queries::list_messages_with(c, view, offset, limit.clamp(1, 500), threads, &hits))
+            .read(|c| list_messages_with(c, view, after, offset, limit.clamp(1, 500), threads, &hits))
     }
 
     /// Searches every account on its server, for the search box. The hits show up in the search
@@ -507,13 +522,13 @@ impl App {
         };
         self.core
             .db
-            .with(|c| queries::list_messages_with(c, &view, 0, limit.clamp(1, 500), false, &hits))
+            .read(|c| list_messages_with(c, &view, None, 0, limit.clamp(1, 500), false, &hits))
     }
 
     /// What the servers of all accounts find, each on its own search connection. Accounts that
     /// fail or take too long add nothing.
     async fn server_hits_for(&self, query: &str) -> Result<Vec<Hit>> {
-        let accounts = self.core.db.with(|c| queries::list_accounts(c))?;
+        let accounts = self.core.db.read(|c| queries::list_accounts(c))?;
         let runs = accounts.iter().map(|a| async move {
             match tokio::time::timeout(SERVER_SEARCH_TIMEOUT, self.sync.search(&a.id, query)).await {
                 Ok(Ok(hits)) => hits,
@@ -535,7 +550,7 @@ impl App {
     }
 
     pub fn open_folder(&self, folder_id: i64) -> Result<()> {
-        let folder = self.core.db.with(|c| queries::get_folder(c, folder_id))?;
+        let folder = self.core.db.read(|c| queries::get_folder(c, folder_id))?;
         self.sync
             .enqueue(&folder.account_id, Job::SyncFolder { folder_id });
         Ok(())
@@ -546,60 +561,29 @@ impl App {
     }
 
     pub async fn load_older(&self, folder_id: i64) -> Result<bool> {
-        let folder = self.core.db.with(|c| queries::get_folder(c, folder_id))?;
+        let folder = self.core.db.read(|c| queries::get_folder(c, folder_id))?;
         self.sync
             .run(&folder.account_id, Job::LoadOlder { folder_id })
             .await
     }
 
     pub async fn get_message(&self, id: i64) -> Result<MessageDetail> {
-        let summary = self.core.db.with(|c| queries::get_summary(c, id))?;
-        if self.core.db.with(|c| queries::get_body(c, id))?.is_none() {
-            self.sync
-                .run(&summary.account_id, Job::FetchBody { message_id: id })
-                .await?;
+        if let Some(detail) = self.core.db.read(|c| stored_detail(c, id))? {
+            return Ok(detail);
         }
-        let summary = self.core.db.with(|c| queries::get_summary(c, id))?;
-        let body = self
-            .core
+        let account_id = self.core.db.read(|c| queries::get_summary(c, id))?.account_id;
+        self.sync
+            .run(&account_id, Job::FetchBody { message_id: id })
+            .await?;
+        self.core
             .db
-            .with(|c| queries::get_body(c, id))?
-            .ok_or_else(|| AppError::NotFound(format!("message {id}")))?;
-        let extras = self.core.db.with(|c| queries::header_extras(c, id))?;
-        let remote_allowed = match &summary.from {
-            Some(a) => self.core.db.with(|c| queries::is_remote_allowed(c, &a.email))?,
-            None => false,
-        };
-        let delivered_to = self
-            .core
-            .db
-            .with(|c| queries::raw_head(c, id))?
-            .and_then(|head| mime::parse::delivered_to(&head));
-        let unsubscribe = self
-            .core
-            .db
-            .with(|c| queries::unsubscribe_row(c, id))?
-            .filter(|row| row.folder_role != "junk")
-            .and_then(|row| row.unsubscribe.info(row.unsubscribed_at));
-        Ok(MessageDetail {
-            summary,
-            cc: extras.cc,
-            reply_to: extras.reply_to,
-            delivered_to,
-            message_id: extras.message_id,
-            references: extras.references,
-            text: body.text,
-            html: body.html,
-            has_remote_content: body.has_remote,
-            remote_allowed,
-            attachments: body.attachments,
-            unsubscribe,
-        })
+            .read(|c| stored_detail(c, id))?
+            .ok_or_else(|| AppError::NotFound(format!("message {id}")))
     }
 
     /// All messages of the conversation `id` belongs to, oldest first, one per Message-ID.
     pub fn get_thread(&self, id: i64) -> Result<Vec<MessageSummary>> {
-        self.core.db.with(|c| {
+        self.core.db.read(|c| {
             let m = queries::get_summary(c, id)?;
             let ids = queries::thread_messages(c, &m.account_id, &m.thread_key)?;
             let mut known = std::collections::HashMap::new();
@@ -624,13 +608,13 @@ impl App {
 
     /// With `threads`, an id stands for every message of its conversation in the same folder.
     fn refs(&self, ids: &[i64], threads: bool) -> Result<Vec<MessageRef>> {
-        self.core.db.with(|c| {
+        self.core.db.read(|c| {
             let mut all = ids.to_vec();
             if threads {
                 for m in queries::message_refs(c, ids)? {
                     let s = queries::get_summary(c, m.id)?;
-                    let mut stmt = c.prepare(
-                        "SELECT id FROM messages WHERE account_id = ?1 AND thread_key = ?2 AND folder_id = ?3",
+                    let mut stmt = c.prepare_cached(
+                        "SELECT id FROM messages INDEXED BY messages_thread WHERE account_id = ?1 AND thread_key = ?2 AND folder_id = ?3",
                     )?;
                     let more = stmt.query_map(rusqlite::params![m.account_id, s.thread_key, m.folder_id], |r| r.get::<_, i64>(0))?;
                     for id in more {
@@ -659,7 +643,7 @@ impl App {
     /// Sets or clears a flag. With `view`, each message stands for a conversation row there, and
     /// the flag also goes to the other mails of the conversation that the view covers.
     pub fn set_flags(&self, ids: &[i64], flag: FlagKind, value: bool, view: Option<&View>) -> Result<()> {
-        let refs = self.core.db.with(|c| match view {
+        let refs = self.core.db.read(|c| match view {
             Some(view) => queries::message_refs(c, &queries::row_messages(c, view, ids)?),
             // A mail that is read is read in every folder it lies in.
             None if value && matches!(flag, FlagKind::Seen) => {
@@ -667,8 +651,9 @@ impl App {
             }
             None => queries::message_refs(c, ids),
         })?;
+        let listed: std::collections::HashSet<i64> = refs.iter().map(|r| r.id).collect();
         for ((account_id, folder_id), msgs) in Self::group(refs) {
-            let account = self.core.db.with(|c| queries::get_account(c, &account_id))?;
+            let account = self.core.db.read(|c| queries::get_account(c, &account_id))?;
             let changed: Vec<&MessageRef> = msgs
                 .iter()
                 .filter(|m| match flag {
@@ -688,17 +673,12 @@ impl App {
                     }
                     if account.is_gmail {
                         // Gmail flags are per message, not per label: update the other copies.
-                        let col = match flag {
-                            FlagKind::Seen => "seen",
-                            FlagKind::Flagged => "flagged",
-                        };
-                        tx.execute(
-                            &format!(
-                                "UPDATE messages SET {col} = ?3 WHERE account_id = ?1 AND message_id = \
-                                 (SELECT message_id FROM messages WHERE id = ?2) AND id != ?2"
-                            ),
-                            rusqlite::params![account_id, m.id, value],
-                        )?;
+                        for (id, folder) in queries::flag_copies(&tx, m.id, flag == FlagKind::Seen, value)? {
+                            // Those listed here themselves count with their own folder.
+                            if flag == FlagKind::Seen && !listed.contains(&id) {
+                                queries::adjust_unread(&tx, folder, if value { -1 } else { 1 })?;
+                            }
+                        }
                     }
                 }
                 if matches!(flag, FlagKind::Seen) {
@@ -744,7 +724,7 @@ impl App {
     }
 
     pub fn move_messages(&self, ids: &[i64], target_folder_id: i64, threads: bool) -> Result<()> {
-        let target = self.core.db.with(|c| queries::get_folder(c, target_folder_id))?;
+        let target = self.core.db.read(|c| queries::get_folder(c, target_folder_id))?;
         let refs = self.refs(ids, threads)?;
         for ((account_id, folder_id), msgs) in Self::group(refs) {
             if account_id != target.account_id || folder_id == target.id {
@@ -829,12 +809,12 @@ impl App {
         let groups = Self::group(refs);
         let mut targets = BTreeMap::new();
         for (account_id, _) in groups.keys() {
-            let account = self.core.db.with(|c| queries::get_account(c, account_id))?;
+            let account = self.core.db.read(|c| queries::get_account(c, account_id))?;
             let role = role_of(account.is_gmail);
             let target = self
                 .core
                 .db
-                .with(|c| queries::folder_by_role(c, account_id, role))?
+                .read(|c| queries::folder_by_role(c, account_id, role))?
                 .ok_or_else(&missing)?;
             targets.insert(account_id.clone(), target);
         }
@@ -894,7 +874,7 @@ impl App {
         let raw = self
             .core
             .db
-            .with(|c| queries::get_raw(c, message_id))?
+            .read(|c| queries::get_raw(c, message_id))?
             .ok_or_else(|| AppError::NotFound("message body".into()))?;
         mime::parse::attachment(&raw, index).ok_or_else(|| AppError::NotFound("attachment".into()))
     }
@@ -928,7 +908,7 @@ impl App {
     /// or "name (1).pdf" when that is taken. It then heads the download list.
     pub fn download_attachment(&self, message_id: i64, index: u32, dir: &Path) -> Result<Download> {
         let (name, _, bytes) = self.attachment(message_id, index)?;
-        let (account_id, message_key) = self.core.db.with(|c| queries::message_identity(c, message_id))?;
+        let (account_id, message_key) = self.core.db.read(|c| queries::message_identity(c, message_id))?;
         let path = write_new_file(dir, &name, &bytes)?;
         mark_from_internet(&path);
         let path_str = path.to_string_lossy().into_owned();
@@ -954,7 +934,7 @@ impl App {
 
     /// The download list, newest first, with whether each file is still there.
     pub fn list_downloads(&self) -> Result<Vec<Download>> {
-        let mut list = self.core.db.with(|c| queries::list_downloads(c))?;
+        let mut list = self.core.db.read(|c| queries::list_downloads(c))?;
         for d in &mut list {
             d.exists = Path::new(&d.path).is_file();
         }
@@ -966,7 +946,7 @@ impl App {
         let path = self
             .core
             .db
-            .with(|c| queries::download_path(c, id))?
+            .read(|c| queries::download_path(c, id))?
             .ok_or_else(|| AppError::NotFound("download".into()))?;
         let path = PathBuf::from(path);
         if !path.is_file() {
@@ -991,7 +971,7 @@ impl App {
         let (recent, active) = (now - 30 * 86_400, now - 183 * 86_400);
         self.core
             .db
-            .with(|c| queries::list_subscriptions(c, recent, active))
+            .read(|c| queries::list_subscriptions(c, recent, active))
     }
 
     /// Unsubscribes from the newsletter `message_id` came from, the best way its sender offers.
@@ -1005,7 +985,7 @@ impl App {
         let row = self
             .core
             .db
-            .with(|c| queries::unsubscribe_row(c, message_id))?
+            .read(|c| queries::unsubscribe_row(c, message_id))?
             .ok_or_else(|| AppError::NotFound("unsubscribe".into()))?;
         // Answering spam would only confirm the address.
         if row.folder_role == "junk" {
@@ -1028,9 +1008,9 @@ impl App {
                     .as_deref()
                     .and_then(unsubscribe::parse_mailto)
                     .ok_or_else(|| AppError::NotFound("unsubscribe".into()))?;
-                let account = self.core.db.with(|c| queries::get_account(c, &row.account_id))?;
+                let account = self.core.db.read(|c| queries::get_account(c, &row.account_id))?;
                 // From the address the newsletter went to, lists may go by the sender.
-                let from = match self.core.db.with(|c| queries::get_summary(c, message_id)) {
+                let from = match self.core.db.read(|c| queries::get_summary(c, message_id)) {
                     Ok(m) => self.own_recipient(&account, &m.to)?,
                     Err(_) => None,
                 };
@@ -1086,7 +1066,7 @@ impl App {
         let alias = self
             .core
             .db
-            .with(|c| queries::aliases(c, &account.id))?
+            .read(|c| queries::aliases(c, &account.id))?
             .into_iter()
             .find(|a| a.email.eq_ignore_ascii_case(email))
             .ok_or_else(|| AppError::Invalid("unknown_sender".into()))?;
@@ -1100,7 +1080,7 @@ impl App {
     /// own address. Fails for addresses that are neither.
     pub fn resolve_sender(&self, email: &str) -> Result<(String, Option<String>)> {
         let email = email.trim();
-        self.core.db.with(|c| {
+        self.core.db.read(|c| {
             for account in queries::list_accounts(c)? {
                 if account.email.eq_ignore_ascii_case(email) {
                     return Ok((account.id, None));
@@ -1118,7 +1098,7 @@ impl App {
 
     /// The first alias of the account among `recipients`. `None` for the own address or none.
     fn own_recipient(&self, account: &Account, recipients: &[Address]) -> Result<Option<String>> {
-        let aliases = self.core.db.with(|c| queries::aliases(c, &account.id))?;
+        let aliases = self.core.db.read(|c| queries::aliases(c, &account.id))?;
         Ok(recipients
             .iter()
             .find_map(|r| {
@@ -1137,15 +1117,15 @@ impl App {
         let account = self
             .core
             .db
-            .with(|c| queries::get_account(c, &draft.account_id))?;
+            .read(|c| queries::get_account(c, &draft.account_id))?;
         let mut attachments = draft
             .attachments
             .iter()
             .map(|p| compose::read_attachment_file(p))
             .collect::<Result<Vec<_>>>()?;
         if let Some(fwd) = draft.forward_from_message_id {
-            if self.core.db.with(|c| queries::get_raw(c, fwd))?.is_none() {
-                let s = self.core.db.with(|c| queries::get_summary(c, fwd))?;
+            if self.core.db.read(|c| queries::get_raw(c, fwd))?.is_none() {
+                let s = self.core.db.read(|c| queries::get_summary(c, fwd))?;
                 self.sync
                     .run(&s.account_id, Job::FetchBody { message_id: fwd })
                     .await?;
@@ -1153,7 +1133,7 @@ impl App {
             let raw = self
                 .core
                 .db
-                .with(|c| queries::get_raw(c, fwd))?
+                .read(|c| queries::get_raw(c, fwd))?
                 .unwrap_or_default();
             let parsed = mime::parse::parse_body(&raw);
             for a in parsed.attachments.iter().filter(|a| !a.inline) {
@@ -1189,7 +1169,7 @@ impl App {
             if let Some(m) = self
                 .core
                 .db
-                .with(|c| queries::message_refs(c, &[reply_id]))?
+                .read(|c| queries::message_refs(c, &[reply_id]))?
                 .into_iter()
                 .next()
             {
@@ -1241,11 +1221,11 @@ impl App {
     }
 
     pub fn list_drafts(&self) -> Result<Vec<Draft>> {
-        self.core.db.with(|c| queries::list_drafts(c))
+        self.core.db.read(|c| queries::list_drafts(c))
     }
 
     pub fn get_draft(&self, id: i64) -> Result<Draft> {
-        self.core.db.with(|c| queries::get_draft(c, id))
+        self.core.db.read(|c| queries::get_draft(c, id))
     }
 
     pub fn delete_draft(&self, id: i64) -> Result<()> {
@@ -1258,14 +1238,14 @@ impl App {
         }
         self.core
             .db
-            .with(|c| queries::suggest_contacts(c, prefix.trim(), 8))
+            .read(|c| queries::suggest_contacts(c, prefix.trim(), 8))
     }
 
     // -----------------------------------------------------------------------------------------
     // App settings
 
     pub fn app_settings(&self) -> Result<AppSettings> {
-        self.core.db.with(|c| {
+        self.core.db.read(|c| {
             Ok(AppSettings {
                 close_to_tray: queries::get_setting(c, SETTING_CLOSE_TO_TRAY)?.as_deref() != Some("0"),
                 autostart: queries::get_setting(c, SETTING_AUTOSTART)?.as_deref() != Some("0"),
@@ -1315,10 +1295,39 @@ impl App {
     /// Unread mail in all inboxes, for the tray tooltip.
     pub fn inbox_unread(&self) -> Result<i64> {
         let threads = self.threads.load(Ordering::Relaxed);
-        self.core
-            .db
-            .with(|c| Ok(queries::unified_counts(c, threads)?.inbox_unread))
+        self.core.db.read(|c| queries::inbox_unread(c, threads))
     }
+}
+
+/// A message with its body, or `None` when only its header is stored.
+fn stored_detail(c: &rusqlite::Connection, id: i64) -> Result<Option<MessageDetail>> {
+    let summary = queries::get_summary(c, id)?;
+    let Some(body) = queries::get_body(c, id)? else {
+        return Ok(None);
+    };
+    let extras = queries::header_extras(c, id)?;
+    let remote_allowed = match &summary.from {
+        Some(a) => queries::is_remote_allowed(c, &a.email)?,
+        None => false,
+    };
+    let delivered_to = queries::raw_head(c, id)?.and_then(|head| mime::parse::delivered_to(&head));
+    let unsubscribe = queries::unsubscribe_row(c, id)?
+        .filter(|row| row.folder_role != "junk")
+        .and_then(|row| row.unsubscribe.info(row.unsubscribed_at));
+    Ok(Some(MessageDetail {
+        summary,
+        cc: extras.cc,
+        reply_to: extras.reply_to,
+        delivered_to,
+        message_id: extras.message_id,
+        references: extras.references,
+        text: body.text,
+        html: body.html,
+        has_remote_content: body.has_remote,
+        remote_allowed,
+        attachments: body.attachments,
+        unsubscribe,
+    }))
 }
 
 const SETTING_CLOSE_TO_TRAY: &str = "close_to_tray";

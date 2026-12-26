@@ -188,9 +188,11 @@ export function MessageView({
 }) {
   const { t, i18n } = useTranslation();
   const accounts = useMail((s) => s.accounts);
-  const revision = useMail((s) => s.revision);
   const [msg, setMsg] = useState<MessageDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // A mail does not change once it is here. One that could not be loaded is tried again when the
+  // list refreshes, the connection may be back.
+  const revision = useMail((s) => (error === null ? 0 : s.revision));
   const [allowed, setAllowed] = useState(false);
   const [bodyShown, setBodyShown] = useState(false);
   const autoLoad = useSettings((s) => s.autoLoadImages);
@@ -203,12 +205,12 @@ export function MessageView({
 
   useEffect(() => {
     let alive = true;
-    setError(null);
     api
       .getMessage(summary.id)
       .then((m) => {
         if (!alive) return;
         setMsg(m);
+        setError(null);
         // Never re-block images the user already allowed for this message.
         setAllowed((r) => r || m.remoteAllowed);
       })
@@ -216,7 +218,6 @@ export function MessageView({
     return () => {
       alive = false;
     };
-    // Refetch when the list refreshes, flags may have changed.
   }, [summary.id, revision]);
 
   useEffect(() => {
@@ -389,6 +390,13 @@ function Conversation({ summary }: { summary: MessageSummary }) {
   useEffect(() => {
     if (allReady) setRevealed(true);
   }, [allReady]);
+  // The closed messages load once the open one is there, not in its way.
+  const [loadAhead, setLoadAhead] = useState(false);
+  useEffect(() => {
+    if (!revealed) return;
+    const timer = setTimeout(() => setLoadAhead(true), 300);
+    return () => clearTimeout(timer);
+  }, [revealed]);
 
   const threadKey = `${summary.threadKey}:${summary.threadCount}`;
   useEffect(() => {
@@ -420,16 +428,20 @@ function Conversation({ summary }: { summary: MessageSummary }) {
     const showing = (thread ?? []).filter((m) => expanded.has(m.id));
     for (const m of showing) opened.current.set(m.id, m);
     if (leaving.current) return;
-    const timer = setTimeout(() => {
+    const mark = () => {
       for (const m of showing) {
         // Once per mail, so one marked unread again by hand stays unread.
         if (marked.current.has(m.id)) continue;
         marked.current.add(m.id);
-        void markSeen(m);
+        const restRead = (thread ?? []).every((x) => x.seen || marked.current.has(x.id));
+        void markSeen(m, restRead ? summary.id : null);
       }
-    }, 400);
+    };
+    // A click means this mail. The arrow keys pass over many on the way to it.
+    if (!useMail.getState().byKey) return mark();
+    const timer = setTimeout(mark, 400);
     return () => clearTimeout(timer);
-  }, [thread, expanded]);
+  }, [thread, expanded, summary.id]);
   useEffect(
     () => () => {
       if (!leaving.current || useMail.getState().selectedId === summary.id) return;
@@ -555,13 +567,13 @@ function Conversation({ summary }: { summary: MessageSummary }) {
                       open ? i < list.length - 1 && "border-b border-line" : "invisible absolute inset-x-0 top-0 h-0 overflow-hidden",
                     )}
                   >
-                    <MessageView
+                    {(open || (loadAhead && i >= hidden)) && <MessageView
                       summary={m}
                       isLast={i === list.length - 1}
                       onLook={m.id === target.id ? (d) => setShowsDark((s) => ({ ...s, [m.id]: d })) : undefined}
                       onCollapse={list.length > 1 ? () => toggle(m.id) : undefined}
                       onReady={onReady}
-                    />
+                    />}
                   </div>
                 </div>
               );

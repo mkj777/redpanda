@@ -1,14 +1,15 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Archive, MailOpen, Mail, Paperclip, Search, Star, Trash2, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useTranslation } from "react-i18next";
+import { useShallow } from "zustand/react/shallow";
 import { api, type Draft, type MessageSummary, type UnifiedView } from "@/lib/ipc";
 import { cn, displayName, listDate } from "@/lib/format";
 import { archive, remove, toggleSeen } from "@/lib/actions";
 import { keepScroll, keptScroll, useKeptScroll, viewKey } from "@/lib/scrollMemory";
 import { useMail } from "@/stores/mail";
 import { useUi } from "@/stores/ui";
-import { MessageContextMenu, useRowTargets } from "./MessageMenu";
+import { MessageContextMenu, rowTargets, useRowTargets } from "./MessageMenu";
 import { folderLabel } from "./Sidebar";
 import { SubscriptionList } from "./Subscriptions";
 import { IconButton, Spinner } from "./ui";
@@ -26,7 +27,9 @@ const UNIFIED_TITLES: Record<UnifiedView, string> = {
 
 function useViewTitle() {
   const { t } = useTranslation();
-  const { view, folders, accounts, subscriptions } = useMail();
+  const { view, folders, accounts, subscriptions } = useMail(
+    useShallow((s) => ({ view: s.view, folders: s.folders, accounts: s.accounts, subscriptions: s.subscriptions })),
+  );
   switch (view.kind) {
     case "unified":
       return { title: t(UNIFIED_TITLES[view.which]), sub: null };
@@ -49,36 +52,65 @@ function useViewTitle() {
   }
 }
 
-function MessageRow({
+/** The buttons over a row under the mouse. On a selected row they act on the whole selection. */
+function RowButtons({ m }: { m: MessageSummary }) {
+  const { t } = useTranslation();
+  const allSeen = useRowTargets(m).every((x) => x.seen);
+  return (
+    <div
+      className="absolute right-2 top-1.5 hidden items-center rounded-md border border-line bg-surface group-hover:flex"
+      onClick={(e) => e.stopPropagation()}
+    >
+      <IconButton label={t("action.archive")} className="size-7" onClick={() => archive(rowTargets(m))}>
+        <Archive size={14} />
+      </IconButton>
+      <IconButton label={t("action.delete")} className="size-7" onClick={() => remove(rowTargets(m))}>
+        <Trash2 size={14} />
+      </IconButton>
+      <IconButton
+        label={allSeen ? t("action.markUnread") : t("action.markRead")}
+        className="size-7"
+        onClick={() => toggleSeen(rowTargets(m))}
+      >
+        {allSeen ? <Mail size={14} /> : <MailOpen size={14} />}
+      </IconButton>
+    </div>
+  );
+}
+
+const MessageRow = memo(function MessageRow({
   m,
   selected,
+  menuOpen,
   showAccount,
   showRecipient,
   onSelect,
 }: {
   m: MessageSummary;
   selected: boolean;
+  menuOpen: boolean;
   showAccount: boolean;
   showRecipient: boolean;
-  onSelect: (e: MouseEvent) => void;
+  onSelect: (id: number, e: MouseEvent) => void;
 }) {
   const { t, i18n } = useTranslation();
   const color = useMail((s) => s.accounts.find((a) => a.id === m.accountId)?.color);
   const who = showRecipient
     ? `${t("list.toPrefix")} ${m.to.map(displayName).join(", ") || t("list.noRecipient")}`
     : displayName(m.from) || t("list.unknownSender");
-  // The hover buttons of a selected row act on the whole selection.
-  const targets = useRowTargets(m);
-  const allSeen = targets.every((x) => x.seen);
+  // The buttons are only there once the mouse was, a list scrolls faster without them.
+  const [hovered, setHovered] = useState(false);
   return (
-    <MessageContextMenu m={m}>
       <div
         role="option"
         aria-selected={selected}
-        onClick={onSelect}
+        data-id={m.id}
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+        onClick={(e) => onSelect(m.id, e)}
         className={cn(
           "group relative flex h-full cursor-default select-none flex-col justify-center gap-0.5 border-b border-line px-4",
-          selected ? "bg-selected" : "hover:bg-hover data-[state=open]:bg-hover",
+          selected ? "bg-selected" : menuOpen ? "bg-hover" : "hover:bg-hover",
         )}
       >
         {!m.seen && <span className="absolute inset-y-2 left-0 w-[3px] rounded-r bg-accent" aria-hidden />}
@@ -97,24 +129,10 @@ function MessageRow({
           {m.subject || t("list.noSubject")}
         </div>
         <div className="truncate text-[13px] text-muted">{m.preview}</div>
-        <div
-          className="absolute right-2 top-1.5 hidden items-center rounded-md border border-line bg-surface group-hover:flex"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <IconButton label={t("action.archive")} className="size-7" onClick={() => archive(targets)}>
-            <Archive size={14} />
-          </IconButton>
-          <IconButton label={t("action.delete")} className="size-7" onClick={() => remove(targets)}>
-            <Trash2 size={14} />
-          </IconButton>
-          <IconButton label={allSeen ? t("action.markUnread") : t("action.markRead")} className="size-7" onClick={() => toggleSeen(targets)}>
-            {allSeen ? <Mail size={14} /> : <MailOpen size={14} />}
-          </IconButton>
-        </div>
+        {hovered && <RowButtons m={m} />}
       </div>
-    </MessageContextMenu>
   );
-}
+});
 
 function DraftList() {
   const { t, i18n } = useTranslation();
@@ -162,7 +180,26 @@ function Empty({ text }: { text: string }) {
 /** The rows of one view, virtualized. */
 function MessageRows({ title, showAccount, showRecipient }: { title: string; showAccount: boolean; showRecipient: boolean }) {
   const { t } = useTranslation();
-  const { view, messages, hasMore, serverHasOlder, loading, loadingOlder, selectedId, picked, select, togglePick, pickRange, loadMore } = useMail();
+  const { view, messages, hasMore, serverHasOlder, loading, loadingOlder, selectedId, picked, loadMore } = useMail(
+    useShallow((s) => ({
+      view: s.view,
+      messages: s.messages,
+      hasMore: s.hasMore,
+      serverHasOlder: s.serverHasOlder,
+      loading: s.loading,
+      loadingOlder: s.loadingOlder,
+      selectedId: s.selectedId,
+      picked: s.picked,
+      loadMore: s.loadMore,
+    })),
+  );
+  const [menuRow, setMenuRow] = useState<number | null>(null);
+  const onSelect = useCallback((id: number, e: MouseEvent) => {
+    const { pickRange, togglePick, select } = useMail.getState();
+    if (e.shiftKey) pickRange(id, e.ctrlKey || e.metaKey);
+    else if (e.ctrlKey || e.metaKey) togglePick(id);
+    else select(id);
+  }, []);
   const parentRef = useRef<HTMLDivElement>(null);
 
   const virtualizer = useVirtualizer({
@@ -186,6 +223,7 @@ function MessageRows({ title, showAccount, showRecipient }: { title: string; sho
   }, [selectedIndex, virtualizer]);
 
   return (
+    <MessageContextMenu onRow={setMenuRow}>
     <div
       ref={parentRef}
       onScroll={(e) => keepScroll(view, e.currentTarget.scrollTop, messages.length)}
@@ -207,11 +245,8 @@ function MessageRows({ title, showAccount, showRecipient }: { title: string; sho
                 selected={picked.length ? picked.includes(m.id) : m.id === selectedId}
                 showAccount={showAccount}
                 showRecipient={showRecipient}
-                onSelect={(e) => {
-                  if (e.shiftKey) pickRange(m.id, e.ctrlKey || e.metaKey);
-                  else if (e.ctrlKey || e.metaKey) togglePick(m.id);
-                  else select(m.id);
-                }}
+                menuOpen={menuRow === m.id}
+                onSelect={onSelect}
               />
             </div>
           );
@@ -224,12 +259,23 @@ function MessageRows({ title, showAccount, showRecipient }: { title: string; sho
         </div>
       )}
     </div>
+    </MessageContextMenu>
   );
 }
 
 export function MessageList() {
   const { t } = useTranslation();
-  const { view, messages, loading, searchingServer, search, accounts, folders } = useMail();
+  const { view, empty, loading, searchingServer, search, accounts, folders } = useMail(
+    useShallow((s) => ({
+      view: s.view,
+      empty: s.messages.length === 0,
+      loading: s.loading,
+      searchingServer: s.searchingServer,
+      search: s.search,
+      accounts: s.accounts,
+      folders: s.folders,
+    })),
+  );
   const waitingForServer = view.kind === "search" && searchingServer;
   const [query, setQuery] = useState(view.kind === "search" ? view.query : "");
   const { title, sub } = useViewTitle();
@@ -290,11 +336,11 @@ export function MessageList() {
         <SubscriptionList />
       ) : view.kind === "drafts" ? (
         <DraftList />
-      ) : (loading || waitingForServer) && !messages.length ? (
+      ) : (loading || waitingForServer) && empty ? (
         <div className="flex flex-1 items-center justify-center">
           <Spinner />
         </div>
-      ) : !messages.length ? (
+      ) : empty ? (
         <Empty text={view.kind === "search" ? t("list.emptySearch", { query: view.query }) : t("list.empty")} />
       ) : (
         // One list per view: each has its own scroll position.

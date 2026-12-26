@@ -12,3 +12,7 @@ One line per decision, with date.
 - [superseded 2026-12-23] 2026-12-22: The review jobs take their scripts from `github.workflow_sha`, not from the head of the pull request, so workflow and scripts always match, also on an outdated branch.
 - 2026-12-23: Review and fixer come from mkj777/claude-review, the same for all repositories; the copy here is gone. Before, every change to them had to be made in each repository. What a review does stays as decided on 2026-12-22.
 - 2026-12-23: A pull request with the label `auto-merge` is merged by the shared flow after review and fixer, once all checks are green. Only the user sets the label, so the decision to merge stays theirs, but they need to come back only when something is open.
+- 2026-12-26: Lists are read by walking the date index and looking up only the conversations on the way, no longer with window functions over the whole view, because the time must not grow with the mailbox. The old query stays as the yardstick in a test.
+- 2026-12-26: A full sync leaves folders alone whose numbers on the server have not changed. A comparison of every message once an hour stays as the safety net.
+- 2026-12-26: Older mail is loaded without previews during the first sync; they follow with the text. That saves about half of the traffic of the first sync, and the newest 500 mails per folder keep their preview from the start.
+- 2026-12-26: A mail opened with a click is marked as read at once; reached with the arrow keys it still takes 400 ms, so passing over mails does not mark them.

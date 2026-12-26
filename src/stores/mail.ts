@@ -42,13 +42,18 @@ interface MailState {
   subscriptions: Subscription[];
   /** The selected sender there, see `subscriptionKey`. */
   selectedSub: string | null;
-  /** Bumped on every refresh so open readers can refetch. */
+  /** The open mail was reached with the keys, which may be on their way further down. */
+  byKey: boolean;
+  /** Bumped on every refresh, for what is not part of the list itself. */
   revision: number;
 
   refreshAccounts: () => Promise<void>;
   refreshFolders: () => Promise<void>;
   refreshList: () => Promise<void>;
   refreshAll: () => Promise<void>;
+  /** Shows a change to rows of the list at once and then has the backend make it. When that fails
+   * the rows go back to what is stored, and the error is thrown. */
+  change: (ids: number[], change: RowChange, save: () => Promise<unknown>) => Promise<void>;
   setAccountStatus: (accountId: string, state: SyncState, error: string | null) => void;
   setView: (view: View) => void;
   search: (query: string) => void;
@@ -65,6 +70,9 @@ interface MailState {
   dropFromList: (ids: number[]) => void;
 }
 
+/** What the user just did to a row: marked it, starred it, or took it out of the list. */
+export type RowChange = { seen?: boolean; flagged?: boolean; gone?: boolean };
+
 /** As many rows as the backend hands out in one call. */
 const MAX_PAGE = 500;
 
@@ -72,7 +80,8 @@ const MAX_PAGE = 500;
 async function listRows(view: ListView, count: number, threads: boolean) {
   let page = await api.listMessages(view, 0, Math.min(count, MAX_PAGE), threads);
   while (page.hasMore && page.items.length > 0 && page.items.length < count) {
-    const next = await api.listMessages(view, page.items.length, Math.min(count - page.items.length, MAX_PAGE), threads);
+    const last = page.items[page.items.length - 1];
+    const next = await api.listMessages(view, page.items.length, Math.min(count - page.items.length, MAX_PAGE), threads, last);
     if (!next.items.length) break;
     page = { items: [...page.items, ...next.items], hasMore: next.hasMore };
   }
@@ -85,6 +94,33 @@ function sameView(a: View, b: View) {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+/** Changes the backend has not confirmed yet, newest last. A list read meanwhile may still show
+ * the state before them. */
+const unsaved: { ids: Set<number>; change: RowChange }[] = [];
+/** The backend makes the changes one after the other, in the order the user made them. */
+let saving: Promise<unknown> = Promise.resolve();
+
+function withUnsaved(rows: MessageSummary[]) {
+  for (const { ids, change } of unsaved) {
+    if (!rows.some((m) => ids.has(m.id))) continue;
+    const { gone, ...flags } = change;
+    rows = gone ? rows.filter((m) => !ids.has(m.id)) : rows.map((m) => (ids.has(m.id) ? { ...m, ...flags } : m));
+  }
+  return rows;
+}
+
+/** `next`, with the objects of `now` wherever nothing changed, so only changed parts draw again. */
+export function keepSame<T>(now: T[], next: T[], id: (x: T) => unknown): T[] {
+  const old = new Map(now.map((x) => [id(x), x]));
+  const merged = next.map((x) => {
+    const before = old.get(id(x));
+    return before && JSON.stringify(before) === JSON.stringify(x) ? before : x;
+  });
+  return merged.length === now.length && merged.every((x, i) => x === now[i]) ? now : merged;
+}
+
+/** Lists being read right now. */
+let reading = 0;
 let listToken = 0;
 let serverToken = 0;
 let serverSearch: ReturnType<typeof setTimeout> | undefined;
@@ -113,15 +149,20 @@ export const useMail = create<MailState>()((set, get) => ({
   anchorId: null,
   subscriptions: [],
   selectedSub: null,
+  byKey: false,
   revision: 0,
 
   refreshAccounts: async () => {
-    set({ accounts: await api.listAccounts() });
+    const accounts = await api.listAccounts();
+    set({ accounts: keepSame(get().accounts, accounts, (a) => a.id) });
   },
 
   refreshFolders: async () => {
     const { folders, unified } = await api.listFolders(useSettings.getState().threads);
-    set({ folders, unified });
+    set({
+      folders: keepSame(get().folders, folders, (f) => f.id),
+      unified: JSON.stringify(unified) === JSON.stringify(get().unified) ? get().unified : unified,
+    });
   },
 
   refreshList: async () => {
@@ -147,28 +188,31 @@ export const useMail = create<MailState>()((set, get) => ({
     const threads = useSettings.getState().threads && view.kind !== "search";
     // Coming back to a view, load as many rows as were there, to scroll as far down again.
     const limit = Math.max(PAGE, messages.length || (keptScroll(view)?.rows ?? 0));
-    const page = await listRows(view, limit, threads);
+    reading++;
+    const page = await listRows(view, limit, threads).finally(() => reading--);
     if (token !== listToken) return;
     // More rows were loaded meanwhile: fetch again with them, or they and their selection go.
     if (get().messages.length > limit) return get().refreshList();
     const { selectedId, picked, anchorId } = get();
-    const listed = (id: number) => page.items.some((m) => m.id === id);
+    const rows = keepSame(get().messages, withUnsaved(page.items), (m) => m.id);
+    const ids = new Set(rows.map((m) => m.id));
+    const listed = (id: number) => ids.has(id);
     // A selected row may now be represented by a newer message of the same thread.
     const follow = (id: number | null) => {
       if (id == null || listed(id)) return id;
       const old = messages.find((m) => m.id === id);
-      const sameThread = old && page.items.find((m) => m.threadKey === old.threadKey && m.accountId === old.accountId);
+      const sameThread = old && rows.find((m) => m.threadKey === old.threadKey && m.accountId === old.accountId);
       return sameThread ? sameThread.id : null;
     };
     // Without threads every mail has its own row, so a picked one that is gone must not bring
     // in another that was never picked.
     const followPick = (id: number | null) => (threads ? follow(id) : id != null && listed(id) ? id : null);
     set((s) => ({
-      messages: page.items,
+      messages: rows,
       hasMore: page.hasMore,
       loading: false,
       selectedId: follow(selectedId),
-      picked: [...new Set(picked.map(followPick).filter((id) => id != null))],
+      picked: picked.length ? [...new Set(picked.map(followPick).filter((id) => id != null))] : picked,
       anchorId: followPick(anchorId),
       revision: s.revision + 1,
     }));
@@ -176,6 +220,25 @@ export const useMail = create<MailState>()((set, get) => ({
 
   refreshAll: async () => {
     await Promise.all([get().refreshAccounts(), get().refreshFolders(), get().refreshList()]);
+  },
+
+  change: async (ids, change, save) => {
+    const entry = { ids: new Set(ids), change };
+    unsaved.push(entry);
+    if (change.gone) get().dropFromList(ids);
+    else set({ messages: withUnsaved(get().messages) });
+    const saved = saving.then(save);
+    saving = saved.catch(() => undefined);
+    try {
+      await saved;
+    } catch (e) {
+      unsaved.splice(unsaved.indexOf(entry), 1);
+      await get().refreshList();
+      throw e;
+    }
+    unsaved.splice(unsaved.indexOf(entry), 1);
+    // A list asked for before the change was made may arrive without it.
+    if (reading > 0) void get().refreshList();
   },
 
   setAccountStatus: (accountId, state, error) => {
@@ -237,9 +300,12 @@ export const useMail = create<MailState>()((set, get) => ({
     if (view.kind === "drafts" || view.kind === "subscriptions" || loadingOlder) return;
     if (hasMore) {
       const threads = useSettings.getState().threads && view.kind !== "search";
-      const page = await api.listMessages(view, messages.length, PAGE, threads);
+      const page = await api.listMessages(view, messages.length, PAGE, threads, messages[messages.length - 1] ?? null);
+      // The view may have changed meanwhile.
+      if (!sameView(view, get().view)) return;
       const known = new Set(get().messages.map((m) => m.id));
-      set({ messages: [...get().messages, ...page.items.filter((m) => !known.has(m.id))], hasMore: page.hasMore });
+      const more = withUnsaved(page.items).filter((m) => !known.has(m.id));
+      set({ messages: [...get().messages, ...more], hasMore: page.hasMore });
       return;
     }
     if (view.kind === "folder" && serverHasOlder) {
@@ -254,7 +320,7 @@ export const useMail = create<MailState>()((set, get) => ({
     }
   },
 
-  select: (selectedId) => set({ selectedId, picked: [], anchorId: null }),
+  select: (selectedId) => set({ selectedId, byKey: false, picked: [], anchorId: null }),
 
   togglePick: (id) => {
     const { picked, selectedId } = get();
@@ -285,7 +351,7 @@ export const useMail = create<MailState>()((set, get) => ({
     if (!messages.length) return;
     const i = messages.findIndex((m) => m.id === selectedId);
     const next = i < 0 ? 0 : Math.min(messages.length - 1, Math.max(0, i + delta));
-    set({ selectedId: messages[next].id, picked: [], anchorId: null });
+    set({ selectedId: messages[next].id, byKey: true, picked: [], anchorId: null });
   },
 
   dropFromList: (ids) => {

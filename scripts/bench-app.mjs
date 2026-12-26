@@ -3,6 +3,7 @@
 //
 //   node scripts/bench-app.mjs --exe <redpanda.exe> --bench <bench.exe> --data <folder> [--runs 10]
 //   node scripts/bench-app.mjs ... --first-sync   starts without any mail and works during the first sync
+//   node scripts/bench-app.mjs ... --only open,search   just these of start, open, search, sync, rest
 //   node scripts/bench-app.mjs ... --shot <png>   only takes a picture of the window
 //
 // <folder> is one that `bench seed` filled. The app gets a copy of it in a profile of its own
@@ -20,6 +21,8 @@ const exe = value("--exe", "src-tauri/target/release/redpanda.exe");
 const bench = value("--bench", "src-tauri/target/release/examples/bench.exe");
 const data = value("--data");
 const runs = Number(value("--runs", 10));
+const only = value("--only", "start,open,search,sync,rest").split(",");
+const part = (name) => only.includes(name);
 const rtt = value("--rtt", "20");
 const firstSync = flag("--first-sync");
 const DEBUG_PORT = Number(value("--debug-port", 9444));
@@ -122,6 +125,8 @@ function pageHelpers() {
   const rows = () => [...document.querySelectorAll("[role=listbox] [role=option]")];
   const section = () => document.querySelector("main section[aria-label]");
   const unread = (row) => !!row?.querySelector("span.bg-accent[aria-hidden]");
+  /** The row of the open mail. Several can have the same subject. */
+  const chosen = () => rows().find((r) => r.getAttribute("aria-selected") === "true");
   const subject = (row) => row?.querySelectorAll(":scope > div")[1]?.textContent;
   /** Milliseconds from `act` until `done` holds and the frame showing it was drawn. */
   const until = async (act, done, limit = 60000) => {
@@ -191,12 +196,19 @@ function pageHelpers() {
     await watch;
     return found.sort((a, b) => b - a);
   };
-  window.bench = { frame, list, rows, section, unread, subject, until, nav, open, openRow, click, key, search, gaps, reader, shown };
+  window.bench = { chosen, frame, list, rows, section, unread, subject, until, nav, open, openRow, click, key, search, gaps, reader, shown };
 }
 
 // --- measuring ------------------------------------------------------------------------------------
 
+/** Webview processes of an earlier run that still hold on to the folder. */
+function endWebviews() {
+  const script = `Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | ? { $_.CommandLine -like '*io.github.mkj777.redpanda.${PROFILE}\\*' } | % { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
+  execFileSync("powershell", ["-NoProfile", "-Command", script + "; exit 0"]);
+}
+
 function prepareProfile() {
+  endWebviews();
   for (const d of [dir, roaming]) rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   mkdirSync(dir, { recursive: true });
   if (firstSync) execFileSync(bench, ["accounts", "--data", dir, "--port", String(PORT)]);
@@ -233,6 +245,21 @@ const FIRST_LIST = `(async () => {
   return performance.timeOrigin + performance.now();
 })()`;
 
+/** When the first list was on screen. The page may still be loading when it is asked. */
+async function firstList(page) {
+  for (;;) {
+    try {
+      return await page.evaluate(FIRST_LIST);
+    } catch (e) {
+      if (!/context|navigated/i.test(e.message)) throw e;
+    }
+  }
+}
+
+/** With --hidden no window gets in the way of whoever works on this computer. redpanda then stops
+ * refreshing its lists, so it is told that someone is looking. */
+const LOOKING = `window.__TAURI_INTERNALS__.invoke("plugin:event|emit", { event: "ui:visible", payload: true })`;
+
 const HIDDEN = flag("--hidden") ? ["--background"] : [];
 
 if (!firstSync && !(data && existsSync(path.join(data, "redpanda.db")))) {
@@ -249,7 +276,7 @@ async function picture(page, file) {
 
 if (flag("--shot")) {
   const run = await launch(HIDDEN);
-  await run.page.evaluate(FIRST_LIST);
+  await firstList(run.page);
   await run.page.evaluate(`(${pageHelpers})()`);
   await sleep(4000);
   if (flag("--eval")) await run.page.evaluate(value("--eval"));
@@ -271,8 +298,9 @@ const each = async (page, n, expression) => {
 if (firstSync) {
   const run = await launch(HIDDEN);
   const { page } = run;
-  report("start to the first mail of an empty app", (await page.evaluate(FIRST_LIST)) - run.at);
+  report("start to the first mail of an empty app", (await firstList(page)) - run.at);
   await page.evaluate(`(${pageHelpers})()`);
+  await page.evaluate(LOOKING);
   await sleep(3000);
   const before = usage(run.app.pid);
   const t = Date.now();
@@ -284,10 +312,11 @@ if (firstSync) {
       ...(await page.evaluate(`bench.gaps(async () => {
         window.took = [await bench.open("Archive", ${switches.length % 5}), await bench.open("INBOX", ${switches.length % 5})];
         const row = bench.rows()[4], was = bench.unread(row), text = bench.subject(row);
-        const same = () => bench.rows().find((r) => bench.subject(r) === text);
+        const same = bench.chosen;
         bench.click(row);
         await bench.until(() => {}, () => bench.shown(text));
-        await new Promise((r) => setTimeout(r, 700));
+        await bench.until(() => {}, () => !bench.unread(same()), 8000).catch(() => {});
+        await new Promise((r) => setTimeout(r, 300));
         const state = bench.unread(same());
         window.took.push(await bench.until(() => bench.key("u"), () => bench.unread(same()) !== state));
       })`)).slice(0, 20),
@@ -307,19 +336,22 @@ if (firstSync) {
   // The first start updates the database if the version is new and warms up the disk cache.
   const starts = [];
   let run;
-  for (let i = 0; i < 6; i++) {
+  const last = part("start") ? 5 : 0;
+  for (let i = 0; i <= last; i++) {
     run = await launch(HIDDEN);
-    const took = (await run.page.evaluate(FIRST_LIST)) - run.at;
+    const took = (await firstList(run.page)) - run.at;
     if (i === 0) report("first start with this database", took);
     else starts.push(took);
-    if (i < 5) await quit(run);
+    if (i < last) await quit(run);
   }
-  report("start to the first list", starts);
+  if (starts.length) report("start to the first list", starts);
   const { page } = run;
   await page.evaluate(`(${pageHelpers})()`);
+  await page.evaluate(LOOKING);
   // Until the sync after the start is through and nothing disturbs.
   await sleep(12000);
 
+  if (part("open")) {
   report("switch to the largest inbox", await each(page, runs, (i) => `(async () => { await bench.open("Reisen", ${i % 3}); return bench.open("INBOX", 0); })()`));
   report("switch to a small folder", await each(page, runs, (i) => `(async () => { await bench.open("INBOX", 0); return bench.open("Reisen", ${i % 3}); })()`));
   const label = await page.evaluate(`[...document.querySelectorAll("nav button span")].map((s) => s.textContent).slice(0, 12)`);
@@ -337,21 +369,33 @@ if (firstSync) {
   const TOGGLE = `(async () => { const s = bench.unread(bench.rows()[2]); return bench.until(() => bench.key("u"), () => bench.unread(bench.rows()[2]) !== s); })()`;
   report("mark as read or unread", await each(page, runs, () => TOGGLE));
 
-  // An unread mail is clicked: how long until its row shows it as read.
+  // An unread mail is clicked: how long until its row shows it as read. A conversation with
+  // further unread mails stays unread, those rows are passed over.
   report(
     "click an unread mail until it shows as read",
     await each(page, 5, () => `(async () => {
-      let row;
-      for (let top = bench.list().scrollTop; !(row = bench.rows().find((r) => bench.unread(r) && r.getAttribute("aria-selected") === "false" && r.getBoundingClientRect().top > 100)); top += 600) {
-        bench.list().scrollTop = top;
-        await new Promise((r) => setTimeout(r, 250));
+      window.passed ??= new Set();
+      for (let top = bench.list().scrollTop; ; ) {
+        const row = bench.rows().find((r) => bench.unread(r) && !passed.has(bench.subject(r)) && r.getAttribute("aria-selected") === "false" && r.getBoundingClientRect().top > 100);
+        if (!row) {
+          bench.list().scrollTop = top += 600;
+          await new Promise((r) => setTimeout(r, 250));
+          continue;
+        }
+        const text = bench.subject(row);
+        passed.add(text);
+        const now = () => bench.rows().find((r) => bench.subject(r) === text);
+        try {
+          return await bench.until(() => bench.click(row), () => now() && !bench.unread(now()), 6000);
+        } catch {
+          // The next one.
+        }
       }
-      const text = bench.subject(row);
-      const now = () => bench.rows().find((r) => bench.subject(r) === text);
-      return bench.until(() => bench.click(row), () => !bench.unread(now()));
     })()`),
   );
 
+  }
+  if (part("search")) {
   for (const [name, query] of [["search a rare word", "zitronenfalter"], ["search a common word", "rechnung"]]) {
     report(`${name}, with the pause for typing`, await each(page, 5, () => `(async () => { await bench.open("Reisen", 0); return bench.search(${JSON.stringify(query)}); })()`));
   }
@@ -362,7 +406,9 @@ if (firstSync) {
   report("scroll 16000 pixels: longest frame", frames[0]);
   report("scroll 16000 pixels: 95 of 100 frames under", frames[Math.floor(frames.length * 0.05)]);
 
+  }
   // Everything at once: a sync of every account, new mail, and someone clicking.
+  if (part("sync")) {
   const busy = [];
   const marks = [];
   const still = [];
@@ -375,9 +421,10 @@ if (firstSync) {
         await page.evaluate(`bench.gaps(async () => {
           window.took = [await bench.open("Reisen", 0), await bench.open("INBOX", 0)];
           await bench.openRow(3);
-          const text = bench.subject(bench.rows()[3]);
-          const row = () => bench.rows().find((r) => bench.subject(r) === text);
-          await new Promise((r) => setTimeout(r, 600));
+          const row = bench.chosen;
+          // Opening marks it as read, which has to show before the key turns it around.
+          await bench.until(() => {}, () => !bench.unread(row()), 8000).catch(() => {});
+          await new Promise((r) => setTimeout(r, 300));
           const s = bench.unread(row());
           window.took.push(await bench.until(() => bench.key("u"), () => bench.unread(row()) !== s));
         })`)
@@ -390,13 +437,15 @@ if (firstSync) {
   report("during a sync: switch to the largest inbox", busy);
   report("during a sync: mark as read or unread", marks);
   report("during a sync: window stood still", still);
-
+  }
+  if (part("rest")) {
   await sleep(15000);
   await reportUsage("at rest, window open", run.app.pid, 20);
   // Closing puts it into the notification area.
   await page.evaluate(`window.__TAURI_INTERNALS__.invoke("plugin:window|close", { label: "main" })`).catch(() => {});
   await sleep(10000);
   await reportUsage("at rest, notification area", run.app.pid, 20);
+  }
   await quit(run);
 }
 if (flag("--json")) writeFileSync(value("--json"), JSON.stringify(results, null, 1));

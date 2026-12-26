@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useShallow } from "zustand/react/shallow";
 import type { Account, Folder, FolderRole, View } from "@/lib/ipc";
 import { api } from "@/lib/ipc";
 import { cn } from "@/lib/format";
@@ -158,7 +159,15 @@ function SyncButton({ className }: { className?: string }) {
 
 export function Sidebar({ collapsed }: { collapsed: boolean }) {
   const { t } = useTranslation();
-  const { accounts, folders, unified, view, setView } = useMail();
+  const { accounts, folders, unified, view, setView } = useMail(
+    useShallow((s) => ({
+      accounts: s.accounts,
+      folders: s.folders,
+      unified: s.unified,
+      view: s.view,
+      setView: s.setView,
+    })),
+  );
   const setWizardOpen = useUi((s) => s.setWizardOpen);
   const setSettingsOpen = useUi((s) => s.setSettingsOpen);
   const [closed, setClosed] = useState<Record<string, boolean>>(() => {

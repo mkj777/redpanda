@@ -1,23 +1,21 @@
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { Plus } from "lucide-react";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
 import { useTranslation } from "react-i18next";
 import i18n, { resolveLanguage } from "@/i18n";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, isTauri, listen } from "@/lib/ipc";
 import { compose, composeMailto, errorText, installUpdate } from "@/lib/actions";
+import { concerns, refresher } from "@/lib/refresh";
 import { useDownloads } from "@/stores/downloads";
 import { useMail } from "@/stores/mail";
 import { useSettings } from "@/stores/settings";
 import { useUi } from "@/stores/ui";
 import { useShortcuts } from "@/hooks/useShortcuts";
-import { AccountWizard } from "./components/AccountWizard";
-import { Composer } from "./components/Composer";
 import { DefaultMailPrompt } from "./components/DefaultMail";
 import { MessageList } from "./components/MessageList";
 import { ReadingPane } from "./components/ReadingPane";
-import { SettingsDialog } from "./components/SettingsDialog";
 import { Sidebar } from "./components/Sidebar";
 import { SubscriptionPane } from "./components/Subscriptions";
 import { TitleBar } from "./components/TitleBar";
@@ -25,7 +23,36 @@ import { Toasts } from "./components/Toasts";
 import { Button } from "./components/ui";
 import { UnsubscribeDialog } from "./components/Unsubscribe";
 
+// Not needed for the first list, so they load when they are opened.
+const AccountWizard = lazy(() => import("./components/AccountWizard").then((m) => ({ default: m.AccountWizard })));
+const Composer = lazy(() => import("./components/Composer").then((m) => ({ default: m.Composer })));
+const SettingsDialog = lazy(() => import("./components/SettingsDialog").then((m) => ({ default: m.SettingsDialog })));
+
 const RAIL_PX = 52;
+
+/** The dialogs. Each stays once it was open, so it can close the way it always did. */
+function Dialogs() {
+  const open = {
+    composer: useUi((s) => s.composer !== null),
+    wizard: useUi((s) => s.wizardOpen),
+    settings: useUi((s) => s.settingsOpen),
+  };
+  const [used, setUsed] = useState(open);
+  if ((open.composer && !used.composer) || (open.wizard && !used.wizard) || (open.settings && !used.settings)) {
+    setUsed({
+      composer: used.composer || open.composer,
+      wizard: used.wizard || open.wizard,
+      settings: used.settings || open.settings,
+    });
+  }
+  return (
+    <Suspense>
+      {used.composer && <Composer />}
+      {used.wizard && <AccountWizard />}
+      {used.settings && <SettingsDialog />}
+    </Suspense>
+  );
+}
 
 function useTheme() {
   const theme = useSettings((s) => s.theme);
@@ -73,22 +100,29 @@ function useBackendEvents() {
   const [ready, setReady] = useState(false);
   useEffect(() => {
     const mail = useMail.getState();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const scheduleRefresh = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        void mail.refreshFolders();
-        void mail.refreshList();
-      }, 250);
-    };
+    let away = false;
+    if (isTauri) void getCurrentWindow().isVisible().then((visible) => (away = !visible), () => undefined);
+    // In the notification area nobody sees the lists. They catch up when the window comes back.
+    const refresh = refresher(
+      (changes) => {
+        const { view, folders } = useMail.getState();
+        const list = changes.some((c) => concerns(c, view, folders));
+        return Promise.all([mail.refreshFolders(), list && mail.refreshList()]);
+      },
+      () => document.hidden || away,
+    );
+    document.addEventListener("visibilitychange", refresh.resume);
     const subs = [
-      listen("mail:changed", scheduleRefresh),
+      listen("mail:changed", refresh.changed),
       listen("accounts:changed", () => void useMail.getState().refreshAccounts()),
       listen("sync:status", (s) => {
         useMail.getState().setAccountStatus(s.accountId, s.state, s.error);
-        if (s.state === "idle") scheduleRefresh();
       }),
       listen("action:failed", (f) => useUi.getState().toast(errorText(f.error), "error")),
+      listen("ui:visible", (visible) => {
+        away = !visible;
+        refresh.resume();
+      }),
       listen("ui:compose", () => compose()),
       listen("ui:mailto", (m) => composeMailto(m)),
       listen("update:available", (u) =>
@@ -111,7 +145,8 @@ function useBackendEvents() {
       .then((m) => m && composeMailto(m))
       .catch(() => undefined);
     return () => {
-      clearTimeout(timer);
+      refresh.stop();
+      document.removeEventListener("visibilitychange", refresh.resume);
       window.removeEventListener("focus", downloads);
       subs.forEach((p) => p.then((unlisten) => unlisten()));
     };
@@ -196,9 +231,7 @@ export default function App() {
         </main>
       </div>
       {ready && hasAccounts && <DefaultMailPrompt />}
-      <Composer />
-      <AccountWizard />
-      <SettingsDialog />
+      <Dialogs />
       <UnsubscribeDialog />
       <Toasts />
     </Tooltip.Provider>

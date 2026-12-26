@@ -329,6 +329,10 @@ async fn seed(o: &Options) -> Result<(), Fail> {
     let mut server = ServerProcess::start(o)?;
     let (app, _) = open_app(&o.data)?;
     add_accounts(&app, o)?;
+    // As redpanda does after its start. Without it the app would take the folder for one of an
+    // older version and load every text again, which no mailbox in use does.
+    app.refresh_stored_html()?;
+    app.refresh_previews()?;
     // A connection of its own, so looking does not hold up the one being measured.
     let look = Connection::open(db_file(&o.data))?;
     look.busy_timeout(Duration::from_secs(5))?;

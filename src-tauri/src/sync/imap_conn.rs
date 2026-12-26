@@ -81,13 +81,18 @@ fn keep_alive(tcp: &TcpStream) {
     }
 }
 
+/// Sends a command as one packet. The library writes tag, command and line end one by one.
+fn buffered(stream: Stream) -> Stream {
+    Box::new(tokio::io::BufWriter::new(stream))
+}
+
 pub async fn connect(cfg: &ServerConfig) -> Result<Client> {
     let tcp = timeout(CONNECT_TIMEOUT, TcpStream::connect((cfg.host.as_str(), cfg.port))).await??;
     tcp.set_nodelay(true).ok();
     keep_alive(&tcp);
     match cfg.security {
         Security::Tls => {
-            let mut client = Client::new(tls_wrap(tcp, &cfg.host).await?);
+            let mut client = Client::new(buffered(tls_wrap(tcp, &cfg.host).await?));
             read_greeting(&mut client).await?;
             Ok(client)
         }
@@ -96,10 +101,12 @@ pub async fn connect(cfg: &ServerConfig) -> Result<Client> {
             read_greeting(&mut plain).await?;
             plain.run_command_and_check_ok("STARTTLS", None).await?;
             // The server sends no new greeting after the handshake.
-            Ok(Client::new(tls_wrap(plain.into_inner(), &cfg.host).await?))
+            Ok(Client::new(buffered(
+                tls_wrap(plain.into_inner(), &cfg.host).await?,
+            )))
         }
         Security::None => {
-            let mut client = Client::new(Box::new(tcp));
+            let mut client = Client::new(buffered(Box::new(tcp)));
             read_greeting(&mut client).await?;
             Ok(client)
         }
@@ -163,6 +170,8 @@ pub struct Caps {
     pub gmail: bool,
     /// Literals that need no round trip (LITERAL+ or LITERAL-).
     pub literal_plus: bool,
+    /// LIST can bring the numbers of every folder along (RFC 5819).
+    pub list_status: bool,
 }
 
 pub async fn capabilities(session: &mut Session) -> Result<Caps> {
@@ -174,6 +183,7 @@ pub async fn capabilities(session: &mut Session) -> Result<Caps> {
         uidplus: caps.has_str("UIDPLUS"),
         gmail: caps.has_str("X-GM-EXT-1"),
         literal_plus: caps.has_str("LITERAL+") || caps.has_str("LITERAL-"),
+        list_status: caps.has_str("LIST-STATUS"),
     })
 }
 

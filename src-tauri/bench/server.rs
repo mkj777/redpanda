@@ -75,6 +75,11 @@ impl Server {
         res
     }
 
+    #[allow(dead_code)] // Only the tests look.
+    pub fn look<T>(&self, account: usize, look: impl FnOnce(&Account) -> T) -> T {
+        look(&self.accounts[account].lock().unwrap())
+    }
+
     /// Puts `n` new unread mails into an inbox and returns their UIDs.
     pub fn deliver(&self, account: usize, n: usize) -> Vec<u32> {
         self.change(account, |a| {

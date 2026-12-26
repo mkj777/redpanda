@@ -38,7 +38,7 @@ impl EventSink for TauriEvents {
             tracing::warn!("could not emit {event}: {e}");
         }
         match event {
-            "mail:changed" => tray::update_tooltip(&self.0),
+            "mail:changed" => tray::schedule_tooltip(&self.0),
             "mcp:changed" => tray::set_mcp_checked(&self.0),
             _ => {}
         }

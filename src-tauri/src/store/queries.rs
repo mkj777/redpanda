@@ -1,11 +1,29 @@
 //! All SQL lives here. Functions take `&Connection` so callers decide about transactions.
 
+use std::collections::HashSet;
+
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
 
 use super::now;
 use crate::error::{AppError, Result};
 use crate::model::*;
 use crate::unsubscribe::{Method, Unsubscribe};
+
+/// Like `Connection::execute`, with the statement kept compiled. A sync runs the same few
+/// statements for every mail.
+fn execute(c: &Connection, sql: &str, params: impl rusqlite::Params) -> rusqlite::Result<usize> {
+    c.prepare_cached(sql)?.execute(params)
+}
+
+/// Like `Connection::query_row`, with the statement kept compiled.
+fn query_row<T>(
+    c: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+    f: impl FnOnce(&Row) -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    c.prepare_cached(sql)?.query_row(params, f)
+}
 
 // ---------------------------------------------------------------------------------------------
 // Accounts
@@ -38,12 +56,14 @@ fn account_from_row(r: &Row) -> rusqlite::Result<Account> {
 }
 
 pub fn insert_account(c: &Connection, a: &Account) -> Result<()> {
-    let order: i64 = c.query_row(
+    let order: i64 = query_row(
+        c,
         "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM accounts",
         [],
         |r| r.get(0),
     )?;
-    c.execute(
+    execute(
+        c,
         &format!(
             "INSERT INTO accounts ({ACCOUNT_COLS}, sort_order, created_at) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)"
@@ -72,7 +92,7 @@ pub fn insert_account(c: &Connection, a: &Account) -> Result<()> {
 }
 
 pub fn list_accounts(c: &Connection) -> Result<Vec<Account>> {
-    let mut stmt = c.prepare(&format!(
+    let mut stmt = c.prepare_cached(&format!(
         "SELECT {ACCOUNT_COLS} FROM accounts ORDER BY sort_order, created_at"
     ))?;
     let rows = stmt.query_map([], account_from_row)?;
@@ -80,7 +100,8 @@ pub fn list_accounts(c: &Connection) -> Result<Vec<Account>> {
 }
 
 pub fn get_account(c: &Connection, id: &str) -> Result<Account> {
-    c.query_row(
+    query_row(
+        c,
         &format!("SELECT {ACCOUNT_COLS} FROM accounts WHERE id = ?1"),
         [id],
         account_from_row,
@@ -90,7 +111,8 @@ pub fn get_account(c: &Connection, id: &str) -> Result<Account> {
 }
 
 pub fn account_exists_for_email(c: &Connection, email: &str) -> Result<bool> {
-    Ok(c.query_row(
+    Ok(query_row(
+        c,
         "SELECT 1 FROM accounts WHERE email = ?1 COLLATE NOCASE",
         [email],
         |_| Ok(()),
@@ -100,7 +122,8 @@ pub fn account_exists_for_email(c: &Connection, email: &str) -> Result<bool> {
 }
 
 pub fn update_account_profile(c: &Connection, id: &str, display_name: &str, color: &str) -> Result<()> {
-    c.execute(
+    execute(
+        c,
         "UPDATE accounts SET display_name = ?2, color = ?3 WHERE id = ?1",
         params![id, display_name, color],
     )?;
@@ -108,7 +131,8 @@ pub fn update_account_profile(c: &Connection, id: &str, display_name: &str, colo
 }
 
 pub fn update_account_servers(c: &Connection, a: &Account) -> Result<()> {
-    c.execute(
+    execute(
+        c,
         "UPDATE accounts SET username = ?2, imap_host = ?3, imap_port = ?4, imap_security = ?5, \
          smtp_host = ?6, smtp_port = ?7, smtp_security = ?8 WHERE id = ?1",
         params![
@@ -126,13 +150,13 @@ pub fn update_account_servers(c: &Connection, a: &Account) -> Result<()> {
 }
 
 pub fn delete_account(c: &Connection, id: &str) -> Result<()> {
-    c.execute("DELETE FROM accounts WHERE id = ?1", [id])?;
+    execute(c, "DELETE FROM accounts WHERE id = ?1", [id])?;
     Ok(())
 }
 
 pub fn aliases(c: &Connection, account_id: &str) -> Result<Vec<Address>> {
     let mut stmt =
-        c.prepare("SELECT name, email FROM aliases WHERE account_id = ?1 ORDER BY sort_order, email")?;
+        c.prepare_cached("SELECT name, email FROM aliases WHERE account_id = ?1 ORDER BY sort_order, email")?;
     let rows = stmt.query_map([account_id], |r| {
         Ok(Address {
             name: r.get(0)?,
@@ -164,7 +188,7 @@ pub fn replace_aliases(c: &mut Connection, account_id: &str, list: &[Address]) -
 
 pub fn get_setting(c: &Connection, key: &str) -> Result<Option<String>> {
     Ok(
-        c.query_row("SELECT value FROM app_settings WHERE key = ?1", [key], |r| {
+        query_row(c, "SELECT value FROM app_settings WHERE key = ?1", [key], |r| {
             r.get(0)
         })
         .optional()?,
@@ -172,7 +196,8 @@ pub fn get_setting(c: &Connection, key: &str) -> Result<Option<String>> {
 }
 
 pub fn set_setting(c: &Connection, key: &str, value: &str) -> Result<()> {
-    c.execute(
+    execute(
+        c,
         "INSERT INTO app_settings (key, value) VALUES (?1, ?2) \
          ON CONFLICT (key) DO UPDATE SET value = excluded.value",
         [key, value],
@@ -190,7 +215,8 @@ pub fn put_secret(
     ciphertext: &[u8],
     nonce: &[u8],
 ) -> Result<()> {
-    c.execute(
+    execute(
+        c,
         "INSERT INTO secrets (account_id, kind, ciphertext, nonce) VALUES (?1, ?2, ?3, ?4) \
          ON CONFLICT (account_id, kind) DO UPDATE SET ciphertext = excluded.ciphertext, nonce = excluded.nonce",
         params![account_id, kind, ciphertext, nonce],
@@ -199,7 +225,8 @@ pub fn put_secret(
 }
 
 pub fn get_secret(c: &Connection, account_id: &str, kind: &str) -> Result<Option<(Vec<u8>, Vec<u8>)>> {
-    Ok(c.query_row(
+    Ok(query_row(
+        c,
         "SELECT ciphertext, nonce FROM secrets WHERE account_id = ?1 AND kind = ?2",
         params![account_id, kind],
         |r| Ok((r.get(0)?, r.get(1)?)),
@@ -224,10 +251,22 @@ pub struct FolderRow {
     pub fully_loaded: bool,
     /// The unsubscribe headers of all stored messages have been read.
     pub unsub_scanned: bool,
+    /// Messages on the server, as of the last sync.
+    pub total: i64,
+    pub unread: i64,
+}
+
+impl FolderRow {
+    /// Everything on the server is stored here, so a sync has nothing to do unless the server's
+    /// numbers changed.
+    pub fn may_be_skipped(&self) -> bool {
+        self.fully_loaded && self.unsub_scanned && self.uidvalidity.is_some()
+    }
 }
 
 const FOLDER_ROW_COLS: &str =
-    "id, account_id, path, role, hidden, uidvalidity, uidnext, highestmodseq, fully_loaded, unsub_scanned";
+    "id, account_id, path, role, hidden, uidvalidity, uidnext, highestmodseq, fully_loaded, unsub_scanned, \
+     total_count, unread_count";
 
 fn folder_row(r: &Row) -> rusqlite::Result<FolderRow> {
     Ok(FolderRow {
@@ -241,19 +280,44 @@ fn folder_row(r: &Row) -> rusqlite::Result<FolderRow> {
         highestmodseq: r.get::<_, Option<i64>>(7)?.map(|v| v as u64),
         fully_loaded: r.get(8)?,
         unsub_scanned: r.get(9)?,
+        total: r.get(10)?,
+        unread: r.get(11)?,
     })
 }
 
 pub fn folder_rows(c: &Connection, account_id: &str) -> Result<Vec<FolderRow>> {
-    let mut stmt = c.prepare(&format!(
+    let mut stmt = c.prepare_cached(&format!(
         "SELECT {FOLDER_ROW_COLS} FROM folders WHERE account_id = ?1 ORDER BY id"
     ))?;
     let rows = stmt.query_map([account_id], folder_row)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// Whether the account has exactly these folders.
+pub fn folders_are(c: &Connection, account_id: &str, wanted: &[FolderUpsert]) -> Result<bool> {
+    let mut stmt = c.prepare_cached(
+        "SELECT path, name, depth, role, hidden FROM folders WHERE account_id = ?1 ORDER BY path",
+    )?;
+    let mut rows = stmt.query([account_id])?;
+    let mut wanted: Vec<&FolderUpsert> = wanted.iter().collect();
+    wanted.sort_by_key(|f| f.path);
+    let mut wanted = wanted.into_iter();
+    while let Some(r) = rows.next()? {
+        let (path, name, role): (String, String, String) = (r.get(0)?, r.get(1)?, r.get(3)?);
+        let (depth, hidden): (u32, bool) = (r.get(2)?, r.get(4)?);
+        let same = wanted.next().is_some_and(|f| {
+            f.path == path && f.name == name && f.role == role && f.depth == depth && f.hidden == hidden
+        });
+        if !same {
+            return Ok(false);
+        }
+    }
+    Ok(wanted.next().is_none())
+}
+
 pub fn get_folder(c: &Connection, id: i64) -> Result<FolderRow> {
-    c.query_row(
+    query_row(
+        c,
         &format!("SELECT {FOLDER_ROW_COLS} FROM folders WHERE id = ?1"),
         [id],
         folder_row,
@@ -263,7 +327,8 @@ pub fn get_folder(c: &Connection, id: i64) -> Result<FolderRow> {
 }
 
 pub fn folder_by_role(c: &Connection, account_id: &str, role: &str) -> Result<Option<FolderRow>> {
-    Ok(c.query_row(
+    Ok(query_row(
+        c,
         &format!(
             "SELECT {FOLDER_ROW_COLS} FROM folders WHERE account_id = ?1 AND role = ?2 ORDER BY id LIMIT 1"
         ),
@@ -274,7 +339,8 @@ pub fn folder_by_role(c: &Connection, account_id: &str, role: &str) -> Result<Op
 }
 
 pub fn folder_by_path(c: &Connection, account_id: &str, path: &str) -> Result<Option<FolderRow>> {
-    Ok(c.query_row(
+    Ok(query_row(
+        c,
         &format!("SELECT {FOLDER_ROW_COLS} FROM folders WHERE account_id = ?1 AND path = ?2"),
         params![account_id, path],
         folder_row,
@@ -291,13 +357,15 @@ pub struct FolderUpsert<'a> {
 }
 
 pub fn upsert_folder(c: &Connection, account_id: &str, f: &FolderUpsert) -> Result<i64> {
-    c.execute(
+    execute(
+        c,
         "INSERT INTO folders (account_id, path, name, depth, role, hidden) VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
          ON CONFLICT (account_id, path) DO UPDATE SET name = excluded.name, depth = excluded.depth, \
          role = excluded.role, hidden = excluded.hidden",
         params![account_id, f.path, f.name, f.depth, f.role, f.hidden],
     )?;
-    Ok(c.query_row(
+    Ok(query_row(
+        c,
         "SELECT id FROM folders WHERE account_id = ?1 AND path = ?2",
         params![account_id, f.path],
         |r| r.get(0),
@@ -307,13 +375,13 @@ pub fn upsert_folder(c: &Connection, account_id: &str, f: &FolderUpsert) -> Resu
 /// Removes folders that no longer exist on the server.
 pub fn delete_folders_except(c: &Connection, account_id: &str, keep: &[i64]) -> Result<usize> {
     let existing: Vec<i64> = {
-        let mut stmt = c.prepare("SELECT id FROM folders WHERE account_id = ?1")?;
+        let mut stmt = c.prepare_cached("SELECT id FROM folders WHERE account_id = ?1")?;
         let rows = stmt.query_map([account_id], |r| r.get(0))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
     let mut removed = 0;
     for id in existing.into_iter().filter(|id| !keep.contains(id)) {
-        removed += c.execute("DELETE FROM folders WHERE id = ?1", [id])?;
+        removed += execute(c, "DELETE FROM folders WHERE id = ?1", [id])?;
     }
     Ok(removed)
 }
@@ -328,7 +396,8 @@ pub struct FolderSyncState {
 }
 
 pub fn update_folder_sync_state(c: &Connection, id: i64, s: &FolderSyncState) -> Result<()> {
-    c.execute(
+    execute(
+        c,
         "UPDATE folders SET uidvalidity = ?2, uidnext = ?3, highestmodseq = ?4, \
          unread_count = COALESCE(?5, unread_count), \
          total_count = ?6, last_sync = ?7 WHERE id = ?1",
@@ -346,7 +415,8 @@ pub fn update_folder_sync_state(c: &Connection, id: i64, s: &FolderSyncState) ->
 }
 
 pub fn set_fully_loaded(c: &Connection, id: i64, value: bool) -> Result<()> {
-    c.execute(
+    execute(
+        c,
         "UPDATE folders SET fully_loaded = ?2 WHERE id = ?1",
         params![id, value],
     )?;
@@ -355,8 +425,9 @@ pub fn set_fully_loaded(c: &Connection, id: i64, value: bool) -> Result<()> {
 
 /// Drops all cached messages of a folder (UIDVALIDITY changed).
 pub fn reset_folder(c: &Connection, id: i64) -> Result<()> {
-    c.execute("DELETE FROM messages WHERE folder_id = ?1", [id])?;
-    c.execute(
+    execute(c, "DELETE FROM messages WHERE folder_id = ?1", [id])?;
+    execute(
+        c,
         "UPDATE folders SET uidvalidity = NULL, uidnext = NULL, highestmodseq = NULL, fully_loaded = 0,          window_start = NULL WHERE id = ?1",
         [id],
     )?;
@@ -364,7 +435,8 @@ pub fn reset_folder(c: &Connection, id: i64) -> Result<()> {
 }
 
 pub fn adjust_unread(c: &Connection, folder_id: i64, delta: i64) -> Result<()> {
-    c.execute(
+    execute(
+        c,
         "UPDATE folders SET unread_count = MAX(0, unread_count + ?2) WHERE id = ?1",
         params![folder_id, delta],
     )?;
@@ -375,9 +447,9 @@ pub fn adjust_unread(c: &Connection, folder_id: i64, delta: i64) -> Result<()> {
 /// itself, whose copies show as one.
 fn unread_row_key(threads: bool) -> &'static str {
     if threads {
-        "thread_key"
+        "m.thread_key"
     } else {
-        "COALESCE(message_id, 'local:' || id)"
+        "COALESCE(m.message_id, 'local:' || m.id)"
     }
 }
 
@@ -385,15 +457,15 @@ fn unread_row_key(threads: bool) -> &'static str {
 fn folder_unread(threads: bool) -> String {
     let key = unread_row_key(threads);
     format!(
-        "MAX(0, f.unread_count - (SELECT COUNT(*) - COUNT(DISTINCT {key}) FROM messages \
-           WHERE folder_id = f.id AND seen = 0))"
+        "MAX(0, f.unread_count - (SELECT COUNT(*) - COUNT(DISTINCT {key}) \
+           FROM messages m INDEXED BY messages_unread_rows WHERE m.folder_id = f.id AND m.seen = 0))"
     )
 }
 
 /// With `threads`, unread counts are of conversations, as the list shows them.
 pub fn list_folders(c: &Connection, threads: bool) -> Result<Vec<Folder>> {
     let unread = folder_unread(threads);
-    let mut stmt = c.prepare(&format!(
+    let mut stmt = c.prepare_cached(&format!(
         "SELECT f.id, f.account_id, f.path, f.name, f.depth, f.role, {unread}, f.total_count, \
            CASE WHEN f.fully_loaded AND NOT EXISTS ( \
                SELECT 1 FROM messages m WHERE m.folder_id = f.id AND m.text_state = 0) THEN f.total_count \
@@ -461,25 +533,13 @@ fn addresses_text(list: &[Address]) -> String {
 /// Inserts a message (or refreshes its flags if the UID is already known). Returns `true` when
 /// a new row was created.
 pub fn upsert_message(c: &Connection, m: &NewMessage, collect_recipients: bool) -> Result<bool> {
-    let existing: Option<i64> = c
-        .query_row(
-            "SELECT id FROM messages WHERE folder_id = ?1 AND uid = ?2",
-            params![m.folder_id, m.uid],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if let Some(id) = existing {
-        c.execute(
-            "UPDATE messages SET seen = ?2, flagged = ?3, answered = ?4 WHERE id = ?1",
-            params![id, m.seen, m.flagged, m.answered],
-        )?;
-        return Ok(false);
-    }
-    c.execute(
+    let added = execute(
+        c,
         "INSERT INTO messages (account_id, folder_id, uid, message_id, in_reply_to, refs, thread_key, \
          from_name, from_addr, to_json, cc_json, reply_to_json, subject, date, seen, flagged, answered, \
          has_attachments, preview, size, unsubscribe) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21) \
+         ON CONFLICT (folder_id, uid) DO NOTHING",
         params![
             m.account_id,
             m.folder_id,
@@ -504,10 +564,15 @@ pub fn upsert_message(c: &Connection, m: &NewMessage, collect_recipients: bool) 
             m.unsubscribe.as_ref().map(serde_json::to_string).transpose()?
         ],
     )?;
+    if added == 0 {
+        update_flags(c, m.folder_id, m.uid, m.seen, m.flagged, m.answered)?;
+        return Ok(false);
+    }
     let id = c.last_insert_rowid();
     let mut recipients = m.to.clone();
     recipients.extend(m.cc.iter().cloned());
-    c.execute(
+    execute(
+        c,
         "INSERT INTO messages_fts (rowid, subject, sender, recipients, preview, body, attachments) \
          VALUES (?1, ?2, ?3, ?4, ?5, '', '')",
         params![
@@ -533,7 +598,8 @@ pub fn upsert_message(c: &Connection, m: &NewMessage, collect_recipients: bool) 
 }
 
 pub fn max_uid(c: &Connection, folder_id: i64) -> Result<Option<u32>> {
-    Ok(c.query_row(
+    Ok(query_row(
+        c,
         "SELECT MAX(uid) FROM messages WHERE folder_id = ?1",
         [folder_id],
         |r| r.get::<_, Option<i64>>(0),
@@ -543,7 +609,8 @@ pub fn max_uid(c: &Connection, folder_id: i64) -> Result<Option<u32>> {
 
 /// Where the folder's contiguous range of loaded messages begins, see `0005_window.sql`.
 pub fn window_start(c: &Connection, folder_id: i64) -> Result<Option<u32>> {
-    Ok(c.query_row(
+    Ok(query_row(
+        c,
         "SELECT COALESCE(window_start, (SELECT MIN(uid) FROM messages WHERE folder_id = ?1))          FROM folders WHERE id = ?1",
         [folder_id],
         |r| r.get::<_, Option<i64>>(0),
@@ -552,7 +619,8 @@ pub fn window_start(c: &Connection, folder_id: i64) -> Result<Option<u32>> {
 }
 
 pub fn set_window_start(c: &Connection, folder_id: i64, uid: Option<u32>) -> Result<()> {
-    c.execute(
+    execute(
+        c,
         "UPDATE folders SET window_start = ?2 WHERE id = ?1",
         params![folder_id, uid],
     )?;
@@ -561,7 +629,8 @@ pub fn set_window_start(c: &Connection, folder_id: i64, uid: Option<u32>) -> Res
 
 /// Moves the start of the loaded range down to `uid`, never up.
 pub fn lower_window_start(c: &Connection, folder_id: i64, uid: u32) -> Result<()> {
-    c.execute(
+    execute(
+        c,
         "UPDATE folders SET window_start = MIN(COALESCE(window_start, ?2), ?2) WHERE id = ?1",
         params![folder_id, uid],
     )?;
@@ -570,7 +639,7 @@ pub fn lower_window_start(c: &Connection, folder_id: i64, uid: u32) -> Result<()
 
 /// Stored UIDs below the loaded range, the unread messages fetched on their own.
 pub fn uids_below(c: &Connection, folder_id: i64, below: u32) -> Result<Vec<u32>> {
-    let mut stmt = c.prepare("SELECT uid FROM messages WHERE folder_id = ?1 AND uid < ?2")?;
+    let mut stmt = c.prepare_cached("SELECT uid FROM messages WHERE folder_id = ?1 AND uid < ?2")?;
     let rows = stmt.query_map(params![folder_id, below], |r| r.get::<_, i64>(0))?;
     Ok(rows
         .map(|r| r.map(|v| v as u32))
@@ -578,7 +647,8 @@ pub fn uids_below(c: &Connection, folder_id: i64, below: u32) -> Result<Vec<u32>
 }
 
 pub fn uids_in_range(c: &Connection, folder_id: i64, from: u32, to: u32) -> Result<Vec<u32>> {
-    let mut stmt = c.prepare("SELECT uid FROM messages WHERE folder_id = ?1 AND uid BETWEEN ?2 AND ?3")?;
+    let mut stmt =
+        c.prepare_cached("SELECT uid FROM messages WHERE folder_id = ?1 AND uid BETWEEN ?2 AND ?3")?;
     let rows = stmt.query_map(params![folder_id, from, to], |r| r.get::<_, i64>(0))?;
     Ok(rows
         .map(|r| r.map(|v| v as u32))
@@ -594,7 +664,8 @@ pub fn update_flags(
     flagged: bool,
     answered: bool,
 ) -> Result<bool> {
-    let n = c.execute(
+    let n = execute(
+        c,
         "UPDATE messages SET seen = ?3, flagged = ?4, answered = ?5 \
          WHERE folder_id = ?1 AND uid = ?2 AND (seen != ?3 OR flagged != ?4 OR answered != ?5)",
         params![folder_id, uid, seen, flagged, answered],
@@ -605,7 +676,8 @@ pub fn update_flags(
 pub fn delete_by_uids(c: &Connection, folder_id: i64, uids: &[u32]) -> Result<usize> {
     let mut n = 0;
     for uid in uids {
-        n += c.execute(
+        n += execute(
+            c,
             "DELETE FROM messages WHERE folder_id = ?1 AND uid = ?2",
             params![folder_id, uid],
         )?;
@@ -615,7 +687,7 @@ pub fn delete_by_uids(c: &Connection, folder_id: i64, uids: &[u32]) -> Result<us
 
 pub fn delete_messages(c: &Connection, ids: &[i64]) -> Result<()> {
     for id in ids {
-        c.execute("DELETE FROM messages WHERE id = ?1", [id])?;
+        execute(c, "DELETE FROM messages WHERE id = ?1", [id])?;
     }
     Ok(())
 }
@@ -634,7 +706,7 @@ pub struct MessageRef {
 
 pub fn message_refs(c: &Connection, ids: &[i64]) -> Result<Vec<MessageRef>> {
     let mut out = Vec::with_capacity(ids.len());
-    let mut stmt = c.prepare(
+    let mut stmt = c.prepare_cached(
         "SELECT id, account_id, folder_id, uid, seen, flagged, from_addr FROM messages WHERE id = ?1",
     )?;
     for id in ids {
@@ -659,26 +731,49 @@ pub fn message_refs(c: &Connection, ids: &[i64]) -> Result<Vec<MessageRef>> {
 }
 
 pub fn set_seen(c: &Connection, id: i64, value: bool) -> Result<()> {
-    c.execute("UPDATE messages SET seen = ?2 WHERE id = ?1", params![id, value])?;
+    execute(
+        c,
+        "UPDATE messages SET seen = ?2 WHERE id = ?1",
+        params![id, value],
+    )?;
     Ok(())
 }
 
 pub fn set_flagged(c: &Connection, id: i64, value: bool) -> Result<()> {
-    c.execute(
+    execute(
+        c,
         "UPDATE messages SET flagged = ?2 WHERE id = ?1",
         params![id, value],
     )?;
     Ok(())
 }
 
+/// Reads or stars the other copies of a message in its account. Returns those that changed, as
+/// message and folder.
+pub fn flag_copies(c: &Connection, id: i64, seen: bool, value: bool) -> Result<Vec<(i64, i64)>> {
+    let col = if seen { "seen" } else { "flagged" };
+    let (account_id, message_id) = message_identity(c, id)?;
+    let Some(message_id) = message_id else {
+        return Ok(Vec::new());
+    };
+    let mut stmt = c.prepare_cached(&format!(
+        "UPDATE messages INDEXED BY messages_message_id SET {col} = ?4 \
+         WHERE message_id = ?1 AND account_id = ?2 AND id != ?3 AND {col} != ?4 RETURNING id, folder_id"
+    ))?;
+    let rows = stmt.query_map(params![message_id, account_id, id, value], |r| {
+        Ok((r.get(0)?, r.get(1)?))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 pub fn set_answered(c: &Connection, id: i64) -> Result<()> {
-    c.execute("UPDATE messages SET answered = 1 WHERE id = ?1", [id])?;
+    execute(c, "UPDATE messages SET answered = 1 WHERE id = ?1", [id])?;
     Ok(())
 }
 
 /// Messages after `after_id` that were not opened, with their preview.
 pub fn preview_sources(c: &Connection, after_id: i64, limit: u32) -> Result<Vec<(i64, String)>> {
-    let mut stmt = c.prepare(
+    let mut stmt = c.prepare_cached(
         "SELECT m.id, m.preview FROM messages m \
          WHERE m.id > ?1 AND NOT EXISTS (SELECT 1 FROM bodies b WHERE b.message_id = m.id) \
          ORDER BY m.id LIMIT ?2",
@@ -691,8 +786,9 @@ pub fn preview_sources(c: &Connection, after_id: i64, limit: u32) -> Result<Vec<
 
 /// Opened messages after `after_id` with the whole message as stored.
 pub fn stored_messages(c: &Connection, after_id: i64, limit: u32) -> Result<Vec<(i64, Vec<u8>)>> {
-    let mut stmt =
-        c.prepare("SELECT message_id, raw FROM bodies WHERE message_id > ?1 ORDER BY message_id LIMIT ?2")?;
+    let mut stmt = c.prepare_cached(
+        "SELECT message_id, raw FROM bodies WHERE message_id > ?1 ORDER BY message_id LIMIT ?2",
+    )?;
     let rows = stmt
         .query_map(params![after_id, limit], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -701,11 +797,13 @@ pub fn stored_messages(c: &Connection, after_id: i64, limit: u32) -> Result<Vec<
 
 /// Replaces the text of an opened message, in the search index too.
 pub fn set_body_text(c: &Connection, message_id: i64, text: Option<&str>) -> Result<()> {
-    c.execute(
+    execute(
+        c,
         "UPDATE bodies SET text = ?2 WHERE message_id = ?1",
         params![message_id, text],
     )?;
-    c.execute(
+    execute(
+        c,
         "UPDATE messages_fts SET body = ?2 WHERE rowid = ?1",
         params![message_id, text.map(index_text).unwrap_or_default()],
     )?;
@@ -714,7 +812,8 @@ pub fn set_body_text(c: &Connection, message_id: i64, text: Option<&str>) -> Res
 
 /// Has the background loader read the text of every message that was not opened again.
 pub fn reload_texts(c: &Connection) -> Result<()> {
-    c.execute(
+    execute(
+        c,
         "UPDATE messages SET text_state = 0 WHERE text_state != 0 \
          AND NOT EXISTS (SELECT 1 FROM bodies b WHERE b.message_id = messages.id)",
         [],
@@ -724,7 +823,8 @@ pub fn reload_texts(c: &Connection) -> Result<()> {
 
 /// Like [`reload_texts`], but only for mails whose text took in the JSON of a script.
 pub fn reload_script_texts(c: &Connection) -> Result<()> {
-    c.execute(
+    execute(
+        c,
         "UPDATE messages SET text_state = 0 WHERE text_state != 0 \
          AND NOT EXISTS (SELECT 1 FROM bodies b WHERE b.message_id = messages.id) \
          AND (length(preview) < 3 OR id IN \
@@ -735,11 +835,13 @@ pub fn reload_script_texts(c: &Connection) -> Result<()> {
 }
 
 pub fn set_preview(c: &Connection, id: i64, preview: &str) -> Result<()> {
-    c.execute(
+    execute(
+        c,
         "UPDATE messages SET preview = ?2 WHERE id = ?1",
         params![id, preview],
     )?;
-    c.execute(
+    execute(
+        c,
         "UPDATE messages_fts SET preview = ?2 WHERE rowid = ?1",
         params![id, preview],
     )?;
@@ -747,11 +849,13 @@ pub fn set_preview(c: &Connection, id: i64, preview: &str) -> Result<()> {
 }
 
 pub fn set_preview_if_empty(c: &Connection, id: i64, preview: &str) -> Result<()> {
-    c.execute(
+    execute(
+        c,
         "UPDATE messages SET preview = ?2 WHERE id = ?1 AND preview = ''",
         params![id, preview],
     )?;
-    c.execute(
+    execute(
+        c,
         "UPDATE messages_fts SET preview = ?2 WHERE rowid = ?1 AND preview = ''",
         params![id, preview],
     )?;
@@ -759,18 +863,19 @@ pub fn set_preview_if_empty(c: &Connection, id: i64, preview: &str) -> Result<()
 }
 
 pub fn set_has_attachments(c: &Connection, id: i64, value: bool) -> Result<()> {
-    c.execute(
+    execute(
+        c,
         "UPDATE messages SET has_attachments = ?2 WHERE id = ?1",
         params![id, value],
     )?;
     Ok(())
 }
 
-const SUMMARY_SELECT: &str =
+pub(super) const SUMMARY_SELECT: &str =
     "id, account_id, folder_id, thread_key, from_name, from_addr, to_json, subject, \
      date, seen, flagged, answered, has_attachments, preview";
 
-fn summary_from_row(r: &Row, thread_count: i64) -> rusqlite::Result<MessageSummary> {
+pub(super) fn summary_from_row(r: &Row, thread_count: i64) -> rusqlite::Result<MessageSummary> {
     let from_name: Option<String> = r.get(4)?;
     let from_addr: Option<String> = r.get(5)?;
     let to_json: String = r.get(6)?;
@@ -810,7 +915,8 @@ pub fn fts_query(input: &str) -> Option<String> {
     }
 }
 
-const VISIBLE_FOLDERS: &str = "SELECT id FROM folders WHERE hidden = 0 AND role NOT IN ('trash', 'junk')";
+pub(super) const VISIBLE_FOLDERS: &str =
+    "SELECT id FROM folders WHERE hidden = 0 AND role NOT IN ('trash', 'junk')";
 
 pub fn list_messages(
     c: &Connection,
@@ -819,17 +925,13 @@ pub fn list_messages(
     limit: u32,
     threads: bool,
 ) -> Result<MessagePage> {
-    list_messages_with(c, view, offset, limit, threads, &[])
+    super::list::list_messages_with(c, view, None, offset, limit, threads, &[])
 }
 
 /// The condition that picks a view's messages from `messages m`. Its values go to the empty
-/// `args`, so they count from ?1. None for a search without a word to look for.
-fn view_filter(
-    view: &View,
-    server_hits: &[(i64, u32)],
-    args: &mut Vec<rusqlite::types::Value>,
-) -> Result<Option<String>> {
-    Ok(Some(match view {
+/// `args`, so they count from ?1. A search has no rows of conversations to ask this for.
+pub(super) fn view_filter(view: &View, args: &mut Vec<rusqlite::types::Value>) -> String {
+    match view {
         View::Folder { folder_id } => {
             args.push((*folder_id).into());
             "m.folder_id = ?1".to_string()
@@ -844,23 +946,13 @@ fn view_filter(
             UnifiedView::Junk => "m.folder_id IN (SELECT id FROM folders WHERE role = 'junk')".to_string(),
             UnifiedView::Trash => "m.folder_id IN (SELECT id FROM folders WHERE role = 'trash')".to_string(),
         },
-        View::Search { query } => {
-            let Some(q) = fts_query(query) else {
-                return Ok(None);
-            };
-            args.push(q.into());
-            args.push(serde_json::to_string(server_hits)?.into());
-            "(m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?1) \
-              OR m.id IN (SELECT h.id FROM json_each(?2) j JOIN messages h \
-                ON h.folder_id = json_extract(j.value, '$[0]') AND h.uid = json_extract(j.value, '$[1]')))"
-                .to_string()
-        }
+        View::Search { .. } => "0".to_string(),
         View::Sender { account_id, email } => {
             args.push(account_id.clone().into());
             args.push(email.clone().into());
             format!("m.account_id = ?1 AND m.from_addr = ?2 COLLATE NOCASE AND m.folder_id IN ({VISIBLE_FOLDERS})")
         }
-    }))
+    }
 }
 
 /// The messages that conversation rows of a view stand for: `ids`, plus the other messages of
@@ -868,13 +960,11 @@ fn view_filter(
 pub fn row_messages(c: &Connection, view: &View, ids: &[i64]) -> Result<Vec<i64>> {
     let mut all = ids.to_vec();
     let mut args = Vec::new();
-    let Some(filter) = view_filter(view, &[], &mut args)? else {
-        return Ok(all);
-    };
+    let filter = view_filter(view, &mut args);
     args.push(serde_json::to_string(ids)?.into());
-    let mut stmt = c.prepare(&format!(
+    let mut stmt = c.prepare_cached(&format!(
         "SELECT m.id FROM json_each(?{}) j JOIN messages r ON r.id = j.value \
-           JOIN messages m ON m.account_id = r.account_id AND m.thread_key = r.thread_key \
+           JOIN messages m INDEXED BY messages_thread ON m.account_id = r.account_id AND m.thread_key = r.thread_key \
          WHERE {filter} ORDER BY m.date DESC, m.id DESC",
         args.len()
     ))?;
@@ -888,61 +978,9 @@ pub fn row_messages(c: &Connection, view: &View, ids: &[i64]) -> Result<Vec<i64>
     Ok(all)
 }
 
-/// Like `list_messages`, where a search also shows `server_hits`, the messages a search on the
-/// server found, as folder and UID.
-pub fn list_messages_with(
-    c: &Connection,
-    view: &View,
-    offset: u32,
-    limit: u32,
-    threads: bool,
-    server_hits: &[(i64, u32)],
-) -> Result<MessagePage> {
-    let mut args = Vec::new();
-    let Some(filter) = view_filter(view, server_hits, &mut args)? else {
-        return Ok(MessagePage {
-            items: vec![],
-            has_more: false,
-        });
-    };
-    let group = if threads { "account_id, thread_key" } else { "id" };
-    let n = args.len();
-    args.push((limit as i64 + 1).into());
-    args.push((offset as i64).into());
-    // Unified and search views dedupe copies of the same message (Gmail labels show up in
-    // several folders), then optionally collapse conversations.
-    let sql = format!(
-        "WITH v AS ( \
-           SELECT m.*, ROW_NUMBER() OVER ( \
-             PARTITION BY m.account_id, COALESCE(m.message_id, 'local:' || m.id) ORDER BY m.id) AS dup \
-           FROM messages m WHERE {filter} \
-         ), g AS ( \
-           SELECT v.*, \
-             ROW_NUMBER() OVER (PARTITION BY {group} ORDER BY date DESC, id DESC) AS rn, \
-             COUNT(*) OVER (PARTITION BY {group}) AS cnt, \
-             MIN(seen) OVER (PARTITION BY {group}) AS all_seen, \
-             MAX(flagged) OVER (PARTITION BY {group}) AS any_flagged \
-           FROM v WHERE dup = 1 \
-         ) \
-         SELECT id, account_id, folder_id, thread_key, from_name, from_addr, to_json, subject, date, \
-           all_seen, any_flagged, answered, has_attachments, preview, cnt \
-         FROM g WHERE rn = 1 ORDER BY date DESC, id DESC LIMIT ?{} OFFSET ?{}",
-        n + 1,
-        n + 2
-    );
-    let mut stmt = c.prepare(&sql)?;
-    let rows = stmt.query_map(params_from_iter(args.iter()), |r| {
-        let cnt: i64 = r.get(14)?;
-        summary_from_row(r, cnt)
-    })?;
-    let mut items: Vec<MessageSummary> = rows.collect::<rusqlite::Result<_>>()?;
-    let has_more = items.len() > limit as usize;
-    items.truncate(limit as usize);
-    Ok(MessagePage { items, has_more })
-}
-
 pub fn get_summary(c: &Connection, id: i64) -> Result<MessageSummary> {
-    c.query_row(
+    query_row(
+        c,
         &format!("SELECT {SUMMARY_SELECT} FROM messages WHERE id = ?1"),
         [id],
         |r| summary_from_row(r, 1),
@@ -954,9 +992,9 @@ pub fn get_summary(c: &Connection, id: i64) -> Result<MessageSummary> {
 /// `ids`, plus the other messages of their accounts with the same Message-ID.
 pub fn with_copies(c: &Connection, ids: &[i64]) -> Result<Vec<i64>> {
     let mut all = ids.to_vec();
-    let mut stmt = c.prepare(
+    let mut stmt = c.prepare_cached(
         "SELECT m.id FROM json_each(?1) j JOIN messages r ON r.id = j.value \
-           JOIN messages m ON m.account_id = r.account_id AND m.thread_key = r.thread_key \
+           JOIN messages m INDEXED BY messages_thread ON m.account_id = r.account_id AND m.thread_key = r.thread_key \
              AND m.message_id = r.message_id",
     )?;
     let copies = stmt.query_map([serde_json::to_string(ids)?], |r| r.get::<_, i64>(0))?;
@@ -971,8 +1009,10 @@ pub fn with_copies(c: &Connection, ids: &[i64]) -> Result<Vec<i64>> {
 
 /// Messages of the same conversation, oldest first.
 pub fn thread_messages(c: &Connection, account_id: &str, thread_key: &str) -> Result<Vec<i64>> {
-    let mut stmt =
-        c.prepare("SELECT id FROM messages WHERE account_id = ?1 AND thread_key = ?2 ORDER BY date, id")?;
+    let mut stmt = c.prepare_cached(
+        "SELECT id FROM messages INDEXED BY messages_thread \
+         WHERE account_id = ?1 AND thread_key = ?2 ORDER BY date, id",
+    )?;
     let rows = stmt.query_map(params![account_id, thread_key], |r| r.get(0))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
@@ -985,7 +1025,8 @@ pub struct HeaderExtras {
 }
 
 pub fn header_extras(c: &Connection, id: i64) -> Result<HeaderExtras> {
-    let (cc, reply_to, message_id, refs): (String, String, Option<String>, String) = c.query_row(
+    let (cc, reply_to, message_id, refs): (String, String, Option<String>, String) = query_row(
+        c,
         "SELECT cc_json, reply_to_json, message_id, refs FROM messages WHERE id = ?1",
         [id],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
@@ -998,31 +1039,32 @@ pub fn header_extras(c: &Connection, id: i64) -> Result<HeaderExtras> {
     })
 }
 
-pub fn unified_counts(c: &Connection, threads: bool) -> Result<UnifiedCounts> {
+/// Unread rows in all inboxes, also what the tray shows.
+pub fn inbox_unread(c: &Connection, threads: bool) -> Result<i64> {
     let folder_unread = folder_unread(threads);
-    let inbox_unread = c.query_row(
-        &format!("SELECT COALESCE(SUM({folder_unread}), 0) FROM folders f WHERE f.role = 'inbox'"),
-        [],
-        |r| r.get(0),
-    )?;
+    let mut stmt = c.prepare_cached(&format!(
+        "SELECT COALESCE(SUM({folder_unread}), 0) FROM folders f WHERE f.role = 'inbox'"
+    ))?;
+    Ok(stmt.query_row([], |r| r.get(0))?)
+}
+
+pub fn unified_counts(c: &Connection, threads: bool) -> Result<UnifiedCounts> {
+    let inbox_unread = inbox_unread(c, threads)?;
+    let count = |sql: &str| -> Result<i64> { Ok(c.prepare_cached(sql)?.query_row([], |r| r.get(0))?) };
     let key = unread_row_key(threads);
-    let unread = c.query_row(
-        &format!(
-            "SELECT COUNT(DISTINCT account_id || ':' || {key}) FROM messages \
-             WHERE seen = 0 AND folder_id IN ({VISIBLE_FOLDERS} AND role NOT IN ('sent', 'drafts'))"
-        ),
-        [],
-        |r| r.get(0),
-    )?;
-    let starred = c.query_row(
-        &format!(
-            "SELECT COUNT(DISTINCT account_id || ':' || COALESCE(message_id, id)) FROM messages \
-             WHERE flagged = 1 AND folder_id IN ({VISIBLE_FOLDERS})"
-        ),
-        [],
-        |r| r.get(0),
-    )?;
-    let drafts = c.query_row("SELECT COUNT(*) FROM drafts", [], |r| r.get(0))?;
+    let unread = count(&format!(
+        "SELECT COUNT(*) FROM (SELECT DISTINCT f.account_id, {key} \
+           FROM folders f CROSS JOIN messages m INDEXED BY messages_unread_rows \
+             ON m.folder_id = f.id AND m.seen = 0 \
+           WHERE f.id IN ({VISIBLE_FOLDERS} AND role NOT IN ('sent', 'drafts')))"
+    ))?;
+    let starred = count(&format!(
+        "SELECT COUNT(*) FROM (SELECT DISTINCT f.account_id, COALESCE(m.message_id, m.id) \
+           FROM folders f CROSS JOIN messages m INDEXED BY messages_starred \
+             ON m.folder_id = f.id AND m.flagged = 1 \
+           WHERE f.id IN ({VISIBLE_FOLDERS}))"
+    ))?;
+    let drafts = count("SELECT COUNT(*) FROM drafts")?;
     Ok(UnifiedCounts {
         inbox_unread,
         unread,
@@ -1042,7 +1084,8 @@ pub struct BodyRow {
 }
 
 pub fn save_body(c: &Connection, message_id: i64, body: &BodyRow, raw: &[u8]) -> Result<()> {
-    c.execute(
+    execute(
+        c,
         "INSERT INTO bodies (message_id, text, html, has_remote, attachments_json, raw) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
          ON CONFLICT (message_id) DO UPDATE SET text = excluded.text, html = excluded.html, \
@@ -1056,7 +1099,8 @@ pub fn save_body(c: &Connection, message_id: i64, body: &BodyRow, raw: &[u8]) ->
             raw
         ],
     )?;
-    c.execute(
+    execute(
+        c,
         "UPDATE messages_fts SET body = ?2, attachments = ?3 WHERE rowid = ?1",
         params![
             message_id,
@@ -1069,7 +1113,11 @@ pub fn save_body(c: &Connection, message_id: i64, body: &BodyRow, raw: &[u8]) ->
             ),
         ],
     )?;
-    c.execute("UPDATE messages SET text_state = 1 WHERE id = ?1", [message_id])?;
+    execute(
+        c,
+        "UPDATE messages SET text_state = 1 WHERE id = ?1",
+        [message_id],
+    )?;
     Ok(())
 }
 
@@ -1100,7 +1148,7 @@ pub fn attachment_names<'a>(names: impl Iterator<Item = &'a str>) -> String {
 
 /// Messages of a folder whose text is not in the search index yet, newest first.
 pub fn pending_text(c: &Connection, folder_id: i64, limit: usize) -> Result<Vec<(i64, u32)>> {
-    let mut stmt = c.prepare(
+    let mut stmt = c.prepare_cached(
         "SELECT id, uid FROM messages WHERE folder_id = ?1 AND text_state = 0 ORDER BY date DESC LIMIT ?2",
     )?;
     let rows = stmt
@@ -1123,7 +1171,8 @@ pub struct LoadedText {
 pub fn save_texts(c: &Connection, texts: &[LoadedText]) -> Result<()> {
     for t in texts {
         let text = t.text.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        let updated = c.execute(
+        let updated = execute(
+            c,
             "UPDATE messages SET text_state = ?2 WHERE id = ?1 AND text_state = 0",
             params![t.message_id, if text.is_some() { 1 } else { 2 }],
         )?;
@@ -1134,12 +1183,14 @@ pub fn save_texts(c: &Connection, texts: &[LoadedText]) -> Result<()> {
             .map(crate::mime::parse::clean_preview)
             .filter(|p| !p.is_empty());
         if let Some(p) = &preview {
-            c.execute(
+            execute(
+                c,
                 "UPDATE messages SET preview = ?2 WHERE id = ?1",
                 params![t.message_id, p],
             )?;
         }
-        c.execute(
+        execute(
+        c,
             "UPDATE messages_fts SET body = ?2, attachments = ?3, preview = COALESCE(?4, preview) WHERE rowid = ?1",
             params![t.message_id, text.map(index_text).unwrap_or_default(), t.attachments, preview],
         )?;
@@ -1147,10 +1198,29 @@ pub fn save_texts(c: &Connection, texts: &[LoadedText]) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum Mark {
+    Unread,
+    Starred,
+    Answered,
+}
+
+/// The stored messages of a folder that carry a mark.
+pub fn marked_uids(c: &Connection, folder_id: i64, mark: Mark) -> Result<HashSet<u32>> {
+    let from = match mark {
+        Mark::Unread => "messages INDEXED BY messages_unread WHERE seen = 0",
+        Mark::Starred => "messages INDEXED BY messages_starred WHERE flagged = 1",
+        Mark::Answered => "messages INDEXED BY messages_answered WHERE answered = 1",
+    };
+    let mut stmt = c.prepare_cached(&format!("SELECT uid FROM {from} AND folder_id = ?1"))?;
+    let uids = stmt.query_map([folder_id], |r| r.get(0))?;
+    Ok(uids.collect::<rusqlite::Result<_>>()?)
+}
+
 /// Which of `uids` are stored in the folder.
 pub fn uids_for(c: &Connection, folder_id: i64, uids: &[u32]) -> Result<Vec<u32>> {
     let list = serde_json::to_string(uids)?;
-    let mut stmt = c.prepare(
+    let mut stmt = c.prepare_cached(
         "SELECT uid FROM messages WHERE folder_id = ?1 AND uid IN (SELECT value FROM json_each(?2))",
     )?;
     let rows = stmt
@@ -1167,8 +1237,8 @@ pub fn hits_by_message_id(
     message_ids: &[String],
 ) -> Result<std::collections::HashMap<String, (i64, u32)>> {
     let list = serde_json::to_string(message_ids)?;
-    let mut stmt = c.prepare(
-        "SELECT m.message_id, m.folder_id, m.uid FROM messages m JOIN folders f ON f.id = m.folder_id \
+    let mut stmt = c.prepare_cached(
+        "SELECT m.message_id, m.folder_id, m.uid FROM messages m INDEXED BY messages_message_id JOIN folders f ON f.id = m.folder_id \
          WHERE m.account_id = ?1 AND m.message_id IN (SELECT value FROM json_each(?2)) \
          ORDER BY f.hidden DESC, m.id DESC",
     )?;
@@ -1182,7 +1252,8 @@ pub fn hits_by_message_id(
 }
 
 pub fn set_uidvalidity(c: &Connection, folder_id: i64, uidvalidity: Option<u32>) -> Result<()> {
-    c.execute(
+    execute(
+        c,
         "UPDATE folders SET uidvalidity = ?2 WHERE id = ?1",
         params![folder_id, uidvalidity],
     )?;
@@ -1190,27 +1261,32 @@ pub fn set_uidvalidity(c: &Connection, folder_id: i64, uidvalidity: Option<u32>)
 }
 
 pub fn has_body(c: &Connection, message_id: i64) -> Result<bool> {
-    Ok(
-        c.query_row("SELECT 1 FROM bodies WHERE message_id = ?1", [message_id], |_| {
-            Ok(())
-        })
-        .optional()?
-        .is_some(),
+    Ok(query_row(
+        c,
+        "SELECT 1 FROM bodies WHERE message_id = ?1",
+        [message_id],
+        |_| Ok(()),
     )
+    .optional()?
+    .is_some())
 }
 
-/// Every stored raw message that has HTML, for re-sanitizing after the rules changed.
-pub fn html_bodies(c: &Connection) -> Result<Vec<(i64, Vec<u8>)>> {
-    let mut stmt =
-        c.prepare("SELECT message_id, raw FROM bodies WHERE html IS NOT NULL AND raw IS NOT NULL")?;
-    let rows = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows)
+/// The next stored raw message after `after_id` that has HTML, for re-sanitizing after the rules
+/// changed. One at a time: with their attachments they do not all fit into memory.
+pub fn next_html_body(c: &Connection, after_id: i64) -> Result<Option<(i64, Vec<u8>)>> {
+    Ok(query_row(
+        c,
+        "SELECT message_id, raw FROM bodies \
+         WHERE message_id > ?1 AND html IS NOT NULL AND raw IS NOT NULL ORDER BY message_id LIMIT 1",
+        [after_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()?)
 }
 
 pub fn update_html(c: &Connection, message_id: i64, html: Option<&str>, has_remote: bool) -> Result<()> {
-    c.execute(
+    execute(
+        c,
         "UPDATE bodies SET html = ?2, has_remote = ?3 WHERE message_id = ?1",
         params![message_id, html, has_remote],
     )?;
@@ -1218,7 +1294,8 @@ pub fn update_html(c: &Connection, message_id: i64, html: Option<&str>, has_remo
 }
 
 pub fn get_body(c: &Connection, message_id: i64) -> Result<Option<BodyRow>> {
-    Ok(c.query_row(
+    Ok(query_row(
+        c,
         "SELECT text, html, has_remote, attachments_json FROM bodies WHERE message_id = ?1",
         [message_id],
         |r| {
@@ -1234,19 +1311,24 @@ pub fn get_body(c: &Connection, message_id: i64) -> Result<Option<BodyRow>> {
     .optional()?)
 }
 
-/// The start of the stored raw message, enough for its header.
+/// The start of the stored raw message, enough for its header. Reads only that part, a message
+/// can carry many megabytes of attachments.
 pub fn raw_head(c: &Connection, message_id: i64) -> Result<Option<Vec<u8>>> {
-    Ok(c.query_row(
-        "SELECT substr(raw, 1, 65536) FROM bodies WHERE message_id = ?1",
-        [message_id],
-        |r| r.get(0),
-    )
-    .optional()?
-    .flatten())
+    use std::io::Read;
+    if !has_body(c, message_id)? {
+        return Ok(None);
+    }
+    let raw = c.blob_open(rusqlite::DatabaseName::Main, "bodies", "raw", message_id, true)?;
+    let mut head = Vec::new();
+    raw.take(65_536)
+        .read_to_end(&mut head)
+        .map_err(|e| AppError::Other(e.to_string()))?;
+    Ok(Some(head))
 }
 
 pub fn get_raw(c: &Connection, message_id: i64) -> Result<Option<Vec<u8>>> {
-    Ok(c.query_row(
+    Ok(query_row(
+        c,
         "SELECT raw FROM bodies WHERE message_id = ?1",
         [message_id],
         |r| r.get(0),
@@ -1259,7 +1341,8 @@ pub fn get_raw(c: &Connection, message_id: i64) -> Result<Option<Vec<u8>>> {
 
 /// Stores unsubscribe data read for already synced messages, by UID.
 pub fn set_unsubscribe(c: &Connection, folder_id: i64, found: &[(u32, Unsubscribe)]) -> Result<()> {
-    let mut stmt = c.prepare("UPDATE messages SET unsubscribe = ?3 WHERE folder_id = ?1 AND uid = ?2")?;
+    let mut stmt =
+        c.prepare_cached("UPDATE messages SET unsubscribe = ?3 WHERE folder_id = ?1 AND uid = ?2")?;
     for (uid, u) in found {
         stmt.execute(params![folder_id, uid, serde_json::to_string(u)?])?;
     }
@@ -1267,7 +1350,11 @@ pub fn set_unsubscribe(c: &Connection, folder_id: i64, found: &[(u32, Unsubscrib
 }
 
 pub fn set_unsub_scanned(c: &Connection, folder_id: i64) -> Result<()> {
-    c.execute("UPDATE folders SET unsub_scanned = 1 WHERE id = ?1", [folder_id])?;
+    execute(
+        c,
+        "UPDATE folders SET unsub_scanned = 1 WHERE id = ?1",
+        [folder_id],
+    )?;
     Ok(())
 }
 
@@ -1281,24 +1368,24 @@ pub struct UnsubscribeRow {
 }
 
 pub fn unsubscribe_row(c: &Connection, message_id: i64) -> Result<Option<UnsubscribeRow>> {
-    let row = c
-        .query_row(
-            "SELECT m.account_id, m.from_addr, m.unsubscribe, f.role, u.at FROM messages m \
+    let row = query_row(
+        c,
+        "SELECT m.account_id, m.from_addr, m.unsubscribe, f.role, u.at FROM messages m \
              JOIN folders f ON f.id = m.folder_id \
              LEFT JOIN unsubscribed u ON u.account_id = m.account_id AND u.sender = m.from_addr \
              WHERE m.id = ?1 AND m.unsubscribe IS NOT NULL AND m.from_addr IS NOT NULL",
-            [message_id],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, Option<i64>>(4)?,
-                ))
-            },
-        )
-        .optional()?;
+        [message_id],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<i64>>(4)?,
+            ))
+        },
+    )
+    .optional()?;
     Ok(
         row.and_then(|(account_id, sender, json, folder_role, unsubscribed_at)| {
             Some(UnsubscribeRow {
@@ -1313,7 +1400,8 @@ pub fn unsubscribe_row(c: &Connection, message_id: i64) -> Result<Option<Unsubsc
 }
 
 pub fn mark_unsubscribed(c: &Connection, account_id: &str, sender: &str, method: Method) -> Result<()> {
-    c.execute(
+    execute(
+        c,
         "INSERT INTO unsubscribed (account_id, sender, method, at) VALUES (?1, ?2, ?3, ?4) \
          ON CONFLICT (account_id, sender) DO UPDATE SET method = excluded.method, at = excluded.at",
         params![account_id, sender, method.as_str(), now()],
@@ -1347,7 +1435,7 @@ pub fn list_subscriptions(c: &Connection, recent_since: i64, active_since: i64) 
          FROM s WHERE rn = 1 \
          ORDER BY date >= ?2 DESC, recent DESC, date DESC"
     );
-    let mut stmt = c.prepare(&sql)?;
+    let mut stmt = c.prepare_cached(&sql)?;
     let rows = stmt.query_map([recent_since, active_since], |r| {
         Ok((
             r.get::<_, i64>(0)?,
@@ -1401,7 +1489,8 @@ pub fn save_draft(c: &Connection, d: &Draft) -> Result<i64> {
     );
     let ts = now();
     if let Some(id) = d.id {
-        let n = c.execute(
+        let n = execute(
+            c,
             "UPDATE drafts SET account_id = ?1, to_json = ?2, cc_json = ?3, bcc_json = ?4, subject = ?5, \
              body = ?6, in_reply_to = ?7, refs = ?8, attachments_json = ?9, reply_to_message_id = ?10, \
              forward_from_message_id = ?11, updated_at = ?12, from_email = ?14 WHERE id = ?13",
@@ -1441,7 +1530,8 @@ pub fn save_draft(c: &Connection, d: &Draft) -> Result<i64> {
         ts,
         d.from_email,
     ];
-    c.execute(
+    execute(
+        c,
         "INSERT INTO drafts (account_id, to_json, cc_json, bcc_json, subject, body, in_reply_to, refs, \
          attachments_json, reply_to_message_id, forward_from_message_id, updated_at, from_email) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
@@ -1474,7 +1564,7 @@ const DRAFT_COLS: &str = "id, account_id, to_json, cc_json, bcc_json, subject, b
      attachments_json, reply_to_message_id, forward_from_message_id, updated_at, from_email";
 
 pub fn list_drafts(c: &Connection) -> Result<Vec<Draft>> {
-    let mut stmt = c.prepare(&format!(
+    let mut stmt = c.prepare_cached(&format!(
         "SELECT {DRAFT_COLS} FROM drafts ORDER BY updated_at DESC"
     ))?;
     let rows = stmt.query_map([], draft_from_row)?;
@@ -1482,7 +1572,8 @@ pub fn list_drafts(c: &Connection) -> Result<Vec<Draft>> {
 }
 
 pub fn get_draft(c: &Connection, id: i64) -> Result<Draft> {
-    c.query_row(
+    query_row(
+        c,
         &format!("SELECT {DRAFT_COLS} FROM drafts WHERE id = ?1"),
         [id],
         draft_from_row,
@@ -1492,7 +1583,7 @@ pub fn get_draft(c: &Connection, id: i64) -> Result<Draft> {
 }
 
 pub fn delete_draft(c: &Connection, id: i64) -> Result<()> {
-    c.execute("DELETE FROM drafts WHERE id = ?1", [id])?;
+    execute(c, "DELETE FROM drafts WHERE id = ?1", [id])?;
     Ok(())
 }
 
@@ -1503,7 +1594,8 @@ pub fn bump_contact(c: &Connection, a: &Address, weight: i64, seen_at: i64) -> R
     if a.email.is_empty() || !a.email.contains('@') {
         return Ok(());
     }
-    c.execute(
+    execute(
+        c,
         "INSERT INTO contacts (email, name, weight, last_seen) VALUES (?1, ?2, ?3, ?4) \
          ON CONFLICT (email) DO UPDATE SET name = COALESCE(excluded.name, contacts.name), \
          weight = contacts.weight + excluded.weight, last_seen = MAX(contacts.last_seen, excluded.last_seen)",
@@ -1521,7 +1613,7 @@ pub fn suggest_contacts(c: &Connection, prefix: &str, limit: u32) -> Result<Vec<
             .replace('_', "\\_")
     );
     let word = format!("% {pattern}");
-    let mut stmt = c.prepare(
+    let mut stmt = c.prepare_cached(
         "SELECT email, name FROM contacts \
          WHERE email LIKE ?1 ESCAPE '\\' OR name LIKE ?1 ESCAPE '\\' OR name LIKE ?2 ESCAPE '\\' \
          ORDER BY weight DESC, last_seen DESC LIMIT ?3",
@@ -1536,7 +1628,8 @@ pub fn suggest_contacts(c: &Connection, prefix: &str, limit: u32) -> Result<Vec<
 }
 
 pub fn allow_remote_content(c: &Connection, sender: &str) -> Result<()> {
-    c.execute(
+    execute(
+        c,
         "INSERT OR IGNORE INTO remote_content_allowed (sender) VALUES (?1)",
         [sender],
     )?;
@@ -1544,7 +1637,8 @@ pub fn allow_remote_content(c: &Connection, sender: &str) -> Result<()> {
 }
 
 pub fn is_remote_allowed(c: &Connection, sender: &str) -> Result<bool> {
-    Ok(c.query_row(
+    Ok(query_row(
+        c,
         "SELECT 1 FROM remote_content_allowed WHERE sender = ?1",
         [sender],
         |_| Ok(()),
@@ -1578,13 +1672,15 @@ pub fn add_download(
             remove_download(c, d.id)?;
         }
     }
-    c.execute(
+    execute(
+        c,
         "INSERT INTO downloads (account_id, message_key, att_index, path, size, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![account_id, message_key, index, path, size, now()],
     )?;
     let id = c.last_insert_rowid();
-    c.execute(
+    execute(
+        c,
         "DELETE FROM downloads WHERE id NOT IN (SELECT id FROM downloads ORDER BY id DESC LIMIT ?1)",
         [KEPT_DOWNLOADS],
     )?;
@@ -1593,7 +1689,7 @@ pub fn add_download(
 
 /// The download list, newest first. Whether each file still exists is up to the caller.
 pub fn list_downloads(c: &Connection) -> Result<Vec<Download>> {
-    let mut stmt = c.prepare(
+    let mut stmt = c.prepare_cached(
         "SELECT id, account_id, message_key, att_index, path, size, created_at FROM downloads ORDER BY id DESC",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -1618,7 +1714,8 @@ pub fn list_downloads(c: &Connection) -> Result<Vec<Download>> {
 
 /// The account and Message-ID header of a stored message, which identify it across folders.
 pub fn message_identity(c: &Connection, id: i64) -> Result<(String, Option<String>)> {
-    c.query_row(
+    query_row(
+        c,
         "SELECT account_id, message_id FROM messages WHERE id = ?1",
         [id],
         |r| Ok((r.get(0)?, r.get(1)?)),
@@ -1628,19 +1725,16 @@ pub fn message_identity(c: &Connection, id: i64) -> Result<(String, Option<Strin
 }
 
 pub fn download_path(c: &Connection, id: i64) -> Result<Option<String>> {
-    Ok(
-        c.query_row("SELECT path FROM downloads WHERE id = ?1", [id], |r| r.get(0))
-            .optional()?,
-    )
+    Ok(query_row(c, "SELECT path FROM downloads WHERE id = ?1", [id], |r| r.get(0)).optional()?)
 }
 
 pub fn remove_download(c: &Connection, id: i64) -> Result<()> {
-    c.execute("DELETE FROM downloads WHERE id = ?1", [id])?;
+    execute(c, "DELETE FROM downloads WHERE id = ?1", [id])?;
     Ok(())
 }
 
 pub fn clear_downloads(c: &Connection) -> Result<()> {
-    c.execute("DELETE FROM downloads", [])?;
+    execute(c, "DELETE FROM downloads", [])?;
     Ok(())
 }
 
@@ -1799,11 +1893,13 @@ mod tests {
             )?;
             let search = |c: &Connection, q: &str, hits: &[(i64, u32)]| -> Result<Vec<i64>> {
                 let view = View::Search { query: q.into() };
-                Ok(list_messages_with(c, &view, 0, 10, false, hits)?
-                    .items
-                    .into_iter()
-                    .map(|m| m.id)
-                    .collect())
+                Ok(
+                    crate::store::list::list_messages_with(c, &view, None, 0, 10, false, hits)?
+                        .items
+                        .into_iter()
+                        .map(|m| m.id)
+                        .collect(),
+                )
             };
             assert_eq!(search(c, "macbook air", &[])?, [ids[0]]);
             assert_eq!(search(c, "BD85386379", &[])?, [ids[0]]);
