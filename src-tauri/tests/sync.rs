@@ -1,0 +1,443 @@
+//! Syncing with the made-up mail server of the benchmark: whatever happens on the server, redpanda
+//! ends up with the same mails and flags. Runs without anything else installed.
+
+#[allow(dead_code)]
+#[path = "../bench/mailbox.rs"]
+mod mailbox;
+#[allow(dead_code)]
+#[path = "../bench/server.rs"]
+mod server;
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use mailbox::{ANSWERED, FLAGGED, SEEN};
+use redpanda_lib::accounts::oauth::OAuthConfig;
+use redpanda_lib::accounts::secrets::{Secrets, StoredSecret};
+use redpanda_lib::core::{Core, EventSink};
+use redpanda_lib::model::*;
+use redpanda_lib::service::{App, FlagKind};
+use redpanda_lib::store::{queries, Db};
+use server::Server;
+
+/// Account 0 has CONDSTORE and LIST-STATUS, account 1 neither.
+const ACCOUNTS: usize = 2;
+
+#[derive(Default)]
+struct Events {
+    synced: Mutex<HashMap<String, usize>>,
+    changed: Mutex<usize>,
+}
+
+impl EventSink for Events {
+    fn emit(&self, event: &str, payload: serde_json::Value) {
+        match event {
+            "mail:changed" => *self.changed.lock().unwrap() += 1,
+            "sync:status" if payload["state"] == "idle" => {
+                let id = payload["accountId"].as_str().unwrap().to_string();
+                *self.synced.lock().unwrap().entry(id).or_default() += 1;
+            }
+            "action:failed" => panic!("{payload}"),
+            _ => {}
+        }
+    }
+}
+
+struct Setup {
+    server: Arc<Server>,
+    app: App,
+    events: Arc<Events>,
+    dir: std::path::PathBuf,
+}
+
+impl Drop for Setup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+async fn setup(mails: usize) -> Setup {
+    setup_with(mails, 1).await
+}
+
+async fn setup_with(mails: usize, round_trip_ms: u64) -> Setup {
+    let server = Server::new(ACCOUNTS, mails, Duration::from_millis(round_trip_ms));
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(server.clone().serve(listener));
+
+    let dir = std::env::temp_dir().join(format!("redpanda-sync-{}", uuid::Uuid::new_v4().simple()));
+    let events = Arc::new(Events::default());
+    let core = Core::new(
+        Db::open(&dir.join("test.db")).unwrap(),
+        Secrets::from_key(&[7; 32]).unwrap(),
+        OAuthConfig::default(),
+        events.clone(),
+    );
+    let app = App::new(Arc::new(core));
+    for i in 0..ACCOUNTS {
+        let server = ServerConfig {
+            host: "127.0.0.1".into(),
+            port,
+            security: Security::None,
+        };
+        let account = Account {
+            id: format!("k{i}"),
+            email: mailbox::address(i),
+            display_name: String::new(),
+            provider: "custom".into(),
+            auth_type: AuthType::Password,
+            username: mailbox::address(i),
+            imap: server.clone(),
+            smtp: server,
+            color: "#000000".into(),
+            sent_saved_by_server: false,
+            is_gmail: false,
+        };
+        app.core
+            .db
+            .with(|c| {
+                queries::insert_account(c, &account)?;
+                let password = "x".into();
+                app.core
+                    .secrets
+                    .store(c, &account.id, &StoredSecret::Password { password })
+            })
+            .unwrap();
+    }
+    app.sync.start_all().unwrap();
+    Setup {
+        server,
+        app,
+        events,
+        dir,
+    }
+}
+
+/// Folder, UID, then read, starred and answered.
+type Mails = BTreeMap<(String, u32), (bool, bool, bool)>;
+
+impl Setup {
+    fn on_server(&self, account: usize) -> Mails {
+        self.server.look(account, |a| {
+            let mut all = Mails::new();
+            for f in &a.folders {
+                for m in &f.mails {
+                    let flags = (
+                        m.flags & SEEN != 0,
+                        m.flags & FLAGGED != 0,
+                        m.flags & ANSWERED != 0,
+                    );
+                    all.insert((f.path.clone(), m.uid), flags);
+                }
+            }
+            all
+        })
+    }
+
+    fn stored(&self, account: usize) -> Mails {
+        self.app
+            .core
+            .db
+            .read(|c| {
+                let mut stmt = c.prepare(
+                    "SELECT f.path, m.uid, m.seen, m.flagged, m.answered \
+                     FROM messages m JOIN folders f ON f.id = m.folder_id WHERE m.account_id = ?1",
+                )?;
+                let rows = stmt.query_map([format!("k{account}")], |r| {
+                    Ok(((r.get(0)?, r.get(1)?), (r.get(2)?, r.get(3)?, r.get(4)?)))
+                })?;
+                Ok(rows.collect::<rusqlite::Result<_>>()?)
+            })
+            .unwrap()
+    }
+
+    fn count(&self, sql: &str) -> i64 {
+        self.app
+            .core
+            .db
+            .read(|c| Ok(c.query_row(sql, [], |r| r.get(0))?))
+            .unwrap()
+    }
+
+    /// Waits until everything on the server is here, with its flags and counts.
+    async fn same(&self, what: &str) {
+        for _ in 0..400 {
+            if (0..ACCOUNTS).all(|a| self.stored(a) == self.on_server(a) && self.unread_differ(a).is_empty())
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        for a in 0..ACCOUNTS {
+            let (server, here) = (self.on_server(a), self.stored(a));
+            let differ: Vec<_> = server
+                .iter()
+                .filter(|(k, v)| here.get(k) != Some(v))
+                .take(5)
+                .collect();
+            let extra: Vec<_> = here.keys().filter(|k| !server.contains_key(k)).take(5).collect();
+            eprintln!(
+                "account {a}: {} on the server, {} here; differ {differ:?}; extra {extra:?}; unread {:?}",
+                server.len(),
+                here.len(),
+                self.unread_differ(a)
+            );
+        }
+        panic!("not the same as on the server: {what}");
+    }
+
+    /// Folders whose unread count is not the server's.
+    fn unread_differ(&self, account: usize) -> Vec<(String, i64, i64)> {
+        let server = self.on_server(account);
+        let folders = self.app.list_folders(false).unwrap().folders;
+        folders
+            .into_iter()
+            .filter(|f| f.account_id == format!("k{account}"))
+            .filter_map(|f| {
+                let unread = server
+                    .iter()
+                    .filter(|((path, _), (seen, ..))| *path == f.path && !seen)
+                    .count() as i64;
+                (unread != f.unread_count).then_some((f.path, unread, f.unread_count))
+            })
+            .collect()
+    }
+
+    async fn sync(&self) {
+        let before = self.events.synced.lock().unwrap().clone();
+        self.app.sync_now(None);
+        for _ in 0..400 {
+            {
+                let now = self.events.synced.lock().unwrap();
+                if now.len() == ACCOUNTS
+                    && now
+                        .iter()
+                        .all(|(id, n)| *n > before.get(id).copied().unwrap_or(0))
+                {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the sync did not end");
+    }
+
+    async fn texts_loaded(&self) {
+        for _ in 0..400 {
+            if self.count("SELECT COUNT(*) FROM messages WHERE text_state = 0") == 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the texts did not load");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn everything_arrives_and_stays_in_step() {
+    // The larger inbox has more mails than the first sync and one batch of older mail load.
+    let s = setup(9000).await;
+    s.same("first sync").await;
+    s.texts_loaded().await;
+    // Older mail loads without a preview, its text brings one.
+    assert_eq!(s.count("SELECT COUNT(*) FROM messages WHERE preview = ''"), 0);
+    assert_eq!(
+        s.count("SELECT COUNT(*) FROM messages"),
+        s.count("SELECT COUNT(*) FROM messages_fts")
+    );
+    assert_eq!(
+        s.count(
+            "SELECT COUNT(*) FROM messages WHERE message_id IS NULL OR subject = '' OR from_addr IS NULL"
+        ),
+        0
+    );
+    s.sync().await;
+
+    // Read here, unread there: the number of unread mails stays the same.
+    for account in 0..ACCOUNTS {
+        s.server.change(account, |a| {
+            for f in &mut a.folders {
+                let unread = f.mails.iter().position(|m| m.flags & SEEN == 0);
+                let read = f.mails.iter().position(|m| m.flags & SEEN != 0);
+                f.modseq += 1;
+                for (at, flags) in [
+                    (unread, SEEN),
+                    (read, SEEN),
+                    (Some(0), FLAGGED),
+                    (Some(1), ANSWERED),
+                ] {
+                    if let Some(at) = at {
+                        f.mails[at].flags ^= flags;
+                        f.mails[at].modseq = f.modseq;
+                    }
+                }
+            }
+        });
+    }
+    s.sync().await;
+    s.same("flags changed elsewhere").await;
+
+    // One gone and one new: the number of mails stays the same.
+    for account in 0..ACCOUNTS {
+        s.server.change(account, |a| {
+            for f in &mut a.folders {
+                f.modseq += 1;
+                let mut m = f.mails.remove(f.mails.len() / 2);
+                m.uid = f.uidnext;
+                m.modseq = f.modseq;
+                f.uidnext += 1;
+                f.mails.push(m);
+            }
+        });
+    }
+    s.sync().await;
+    s.same("one deleted and one new in every folder").await;
+
+    // Only deletions, among them the newest mail.
+    for account in 0..ACCOUNTS {
+        s.server.change(account, |a| {
+            for f in &mut a.folders {
+                f.modseq += 1;
+                f.mails.remove(0);
+                f.mails.pop();
+            }
+        });
+    }
+    s.sync().await;
+    s.same("deletions").await;
+
+    // New mail arrives by itself.
+    for account in 0..ACCOUNTS {
+        s.server.deliver(account, 3);
+    }
+    s.same("new mail").await;
+
+    // A folder numbered anew.
+    s.server.change(0, |a| {
+        let f = &mut a.folders[4];
+        f.uidvalidity += 1;
+        for m in &mut f.mails {
+            m.uid += 5;
+        }
+        f.uidnext += 5;
+    });
+    s.sync().await;
+    s.same("new UIDVALIDITY").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn marking_here_reaches_the_server() {
+    let s = setup(600).await;
+    s.same("first sync").await;
+    let folders = s.app.list_folders(false).unwrap().folders;
+    let inboxes: Vec<_> = folders.iter().filter(|f| f.role == "inbox").collect();
+    // Quickly one after the other, while a sync runs.
+    s.app.sync_now(None);
+    for f in &inboxes {
+        let view = View::Folder { folder_id: f.id };
+        let rows = s.app.list_messages(&view, 0, 20, false).unwrap().items;
+        for m in &rows {
+            s.app.set_flags(&[m.id], FlagKind::Seen, !m.seen, None).unwrap();
+            s.app.set_flags(&[m.id], FlagKind::Flagged, true, None).unwrap();
+        }
+        for m in &rows[..5] {
+            s.app.set_flags(&[m.id], FlagKind::Seen, m.seen, None).unwrap();
+        }
+        let now = s.app.list_messages(&view, 0, 20, false).unwrap().items;
+        for (i, (was, is)) in rows.iter().zip(&now).enumerate() {
+            assert_eq!((is.id, is.seen, is.flagged), (was.id, was.seen == (i < 5), true));
+        }
+    }
+    s.same("marked here").await;
+    s.sync().await;
+    s.same("after the next sync").await;
+
+    // Moving out of the inbox.
+    let trash = |account: &str| {
+        folders
+            .iter()
+            .find(|f| f.role == "trash" && f.account_id == account)
+            .unwrap()
+            .id
+    };
+    for f in &inboxes {
+        let view = View::Folder { folder_id: f.id };
+        let ids: Vec<i64> = s
+            .app
+            .list_messages(&view, 0, 4, false)
+            .unwrap()
+            .items
+            .iter()
+            .map(|m| m.id)
+            .collect();
+        s.app.move_messages(&ids, trash(&f.account_id), false).unwrap();
+        let left = s.app.list_messages(&view, 0, 4, false).unwrap().items;
+        assert!(left.iter().all(|m| !ids.contains(&m.id)));
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    s.sync().await;
+    s.same("moved").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn moved_mail_does_not_come_back_with_a_sync_under_way() {
+    let s = setup_with(300, 15).await;
+    s.same("first sync").await;
+    let folders = s.app.list_folders(false).unwrap().folders;
+    let inbox = folders.iter().find(|f| f.role == "inbox").unwrap();
+    let trash = folders
+        .iter()
+        .find(|f| f.role == "trash" && f.account_id == inbox.account_id)
+        .unwrap();
+    let view = View::Folder { folder_id: inbox.id };
+    for round in 0..12 {
+        // The newest one: for a sync that looks at the folder now, it is news.
+        let newest = s.app.list_messages(&view, 0, 1, false).unwrap().items[0].id;
+        let uid = s
+            .app
+            .core
+            .db
+            .read(|c| Ok(queries::message_refs(c, &[newest])?[0].uid))
+            .unwrap();
+        s.app.sync_now(None);
+        tokio::time::sleep(Duration::from_millis(round * 9)).await;
+        s.app.move_messages(&[newest], trash.id, false).unwrap();
+        for _ in 0..40 {
+            let back = s.count(&format!(
+                "SELECT COUNT(*) FROM messages WHERE folder_id = {} AND uid = {uid}",
+                inbox.id
+            ));
+            assert_eq!(back, 0, "round {round}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+    s.sync().await;
+    s.same("moved").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sync_without_news_is_cheap_and_silent() {
+    let s = setup(600).await;
+    s.same("first sync").await;
+    s.texts_loaded().await;
+    // The IDLE connections sync the inbox once more after they connect.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    s.sync().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    s.server.take_stats();
+    *s.events.changed.lock().unwrap() = 0;
+    s.sync().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let stats: serde_json::Value = serde_json::from_str(&s.server.take_stats()).unwrap();
+    let commands = &stats["commands"];
+    // Only the account without CONDSTORE has its twelve folders opened, none reads all flags.
+    assert_eq!(commands["SELECT"], 12, "{stats}");
+    assert!(commands["UID FETCH"].is_null(), "{stats}");
+    assert_eq!(
+        *s.events.changed.lock().unwrap(),
+        0,
+        "nothing changed, so nothing to draw"
+    );
+}

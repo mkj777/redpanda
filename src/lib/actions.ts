@@ -63,23 +63,23 @@ export function toggleSeen(msgs: MessageSummary[]) {
 
 export async function setSeen(msgs: MessageSummary[], value: boolean) {
   if (!msgs.length) return;
+  const ids = msgs.map((m) => m.id);
+  const view = rowView();
   try {
-    await api.setFlags(
-      msgs.map((m) => m.id),
-      "seen",
-      value,
-      rowView(),
-    );
+    await useMail.getState().change(ids, { seen: value }, () => api.setFlags(ids, "seen", value, view));
   } catch (e) {
     reportError(e);
   }
 }
 
-/** Marks one mail as read, not the rest of its conversation. */
-export async function markSeen(m: MessageSummary) {
+/** Marks one mail as read, not the rest of its conversation. With `row`, the row in the list that
+ * has no other unread mail and so shows as read too. */
+export async function markSeen(m: MessageSummary, row: number | null = null) {
   if (m.seen) return;
   try {
-    await api.setFlags([m.id], "seen", true, null);
+    await useMail
+      .getState()
+      .change(row == null ? [] : [row], { seen: true }, () => api.setFlags([m.id], "seen", true, null));
   } catch (e) {
     reportError(e);
   }
@@ -91,15 +91,12 @@ export function toggleFlagged(msgs: MessageSummary[]) {
 
 export async function setFlagged(msgs: MessageSummary[], value: boolean) {
   if (!msgs.length) return;
+  const ids = msgs.map((m) => m.id);
+  const view = value ? null : rowView();
   try {
     // A conversation row shows a star when any of its mails has one, so removing it clears them
     // all; a new star goes on the mail itself.
-    await api.setFlags(
-      msgs.map((m) => m.id),
-      "flagged",
-      value,
-      value ? null : rowView(),
-    );
+    await useMail.getState().change(ids, { flagged: value }, () => api.setFlags(ids, "flagged", value, view));
   } catch (e) {
     reportError(e);
   }
@@ -108,11 +105,12 @@ export async function setFlagged(msgs: MessageSummary[], value: boolean) {
 export async function archive(msgs: MessageSummary[]) {
   if (!msgs.length) return;
   const ids = msgs.map((m) => m.id);
+  const threads = threadsFor();
+  // Mails of a selection that already lie in an archive do not move, their rows stay.
+  const archives = new Set(useMail.getState().folders.filter((f) => f.role === "archive").map((f) => f.id));
+  const moving = msgs.filter((m) => !archives.has(m.folderId)).map((m) => m.id);
   try {
-    await api.archiveMessages(ids, threadsFor());
-    // Mails of a selection that already lie in an archive did not move, their rows stay.
-    const archives = new Set(useMail.getState().folders.filter((f) => f.role === "archive").map((f) => f.id));
-    useMail.getState().dropFromList(msgs.filter((m) => !archives.has(m.folderId)).map((m) => m.id));
+    await useMail.getState().change(moving, { gone: true }, () => api.archiveMessages(ids, threads));
     useUi.getState().toast(i18n.t("toast.archived", { count: ids.length }));
   } catch (e) {
     const err = toAppError(e);
@@ -143,9 +141,9 @@ export async function archive(msgs: MessageSummary[]) {
 export async function remove(msgs: MessageSummary[]) {
   if (!msgs.length) return;
   const ids = msgs.map((m) => m.id);
+  const threads = threadsFor();
   try {
-    await api.deleteMessages(ids, threadsFor());
-    useMail.getState().dropFromList(ids);
+    await useMail.getState().change(ids, { gone: true }, () => api.deleteMessages(ids, threads));
     useUi.getState().toast(i18n.t("toast.deleted", { count: ids.length }));
   } catch (e) {
     reportError(e);
@@ -156,9 +154,9 @@ export async function remove(msgs: MessageSummary[]) {
 export async function markJunk(msgs: MessageSummary[], junk: boolean) {
   if (!msgs.length) return;
   const ids = msgs.map((m) => m.id);
+  const threads = threadsFor();
   try {
-    await api.markJunk(ids, junk, threadsFor());
-    useMail.getState().dropFromList(ids);
+    await useMail.getState().change(ids, { gone: true }, () => api.markJunk(ids, junk, threads));
     useUi.getState().toast(i18n.t(junk ? "toast.junked" : "toast.notJunk", { count: ids.length }));
   } catch (e) {
     reportError(e);
@@ -175,10 +173,11 @@ export function spamAction(role: FolderRole | undefined): "spam" | "notSpam" | n
 export async function moveTo(msgs: MessageSummary[], folderId: number) {
   if (!msgs.length) return;
   const ids = msgs.map((m) => m.id);
+  const threads = threadsFor();
+  // Mails of a selection that already lie in the target do not move, their rows stay.
+  const moving = msgs.filter((m) => m.folderId !== folderId).map((m) => m.id);
   try {
-    await api.moveMessages(ids, folderId, threadsFor());
-    // Mails of a selection that already lie in the target did not move, their rows stay.
-    useMail.getState().dropFromList(msgs.filter((m) => m.folderId !== folderId).map((m) => m.id));
+    await useMail.getState().change(moving, { gone: true }, () => api.moveMessages(ids, folderId, threads));
   } catch (e) {
     reportError(e);
   }

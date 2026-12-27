@@ -17,7 +17,12 @@ use crate::mime::parse::{decode_words, part_text};
 use crate::store::queries::{self, FolderRow, LoadedText};
 
 /// Messages whose text is read per step.
-const TEXT_BATCH: usize = 50;
+const TEXT_BATCH: usize = 400;
+/// Bytes of text asked for in one request, so a batch of long newsletters neither fills the memory
+/// nor blocks the connection for long.
+const TEXT_REQUEST: u64 = 6_000_000;
+/// Texts stored in one go. Between two of these, a click that writes gets its turn.
+const STORE_BATCH: usize = 100;
 /// Text parts larger than this are left out. They are rarely something a person wrote, and the
 /// index keeps only the start of a text anyway.
 const MAX_TEXT_PART: u32 = 2_000_000;
@@ -213,13 +218,13 @@ fn encoding_name(e: &ContentEncoding) -> String {
 /// Returns `false` once every text is in the index.
 pub async fn text_step(conn: &mut Conn, state: &mut FillIn) -> Result<bool> {
     let core = conn.core.clone();
-    let mut folders = core.db.with(|c| queries::folder_rows(c, &conn.account_id))?;
+    let mut folders = core.db.read(|c| queries::folder_rows(c, &conn.account_id))?;
     folders.retain(|f| !f.hidden && !state.skip.contains(&f.id));
     folders.sort_by_key(|f| sync_rank(&f.role));
     for folder in folders {
         let pending = core
             .db
-            .with(|c| queries::pending_text(c, folder.id, TEXT_BATCH))?;
+            .read(|c| queries::pending_text(c, folder.id, TEXT_BATCH))?;
         if pending.is_empty() {
             continue;
         }
@@ -241,6 +246,15 @@ pub async fn text_step(conn: &mut Conn, state: &mut FillIn) -> Result<bool> {
     Ok(false)
 }
 
+/// The messages whose text has the same part number.
+struct Section {
+    path: Vec<u32>,
+    /// UIDs, split so that no request asks for more than `TEXT_REQUEST`.
+    requests: Vec<Vec<u32>>,
+    /// Bytes in the last of `requests`.
+    octets: u64,
+}
+
 async fn load_texts(
     conn: &mut Conn,
     folder: &FolderRow,
@@ -259,25 +273,33 @@ async fn load_texts(
     }
 
     // One request per part number, most messages share theirs ("1" or "1.1").
-    let mut groups: BTreeMap<String, (Vec<u32>, Vec<u32>)> = BTreeMap::new();
+    let mut groups: BTreeMap<String, Section> = BTreeMap::new();
     for (uid, p) in &plans {
         if let Some(part) = p.text.as_ref().filter(|t| t.octets <= MAX_TEXT_PART) {
-            groups
-                .entry(part.section())
-                .or_insert_with(|| (part.path.clone(), Vec::new()))
-                .1
-                .push(*uid);
+            let group = groups.entry(part.section()).or_insert_with(|| Section {
+                path: part.path.clone(),
+                requests: vec![Vec::new()],
+                octets: 0,
+            });
+            if group.octets + u64::from(part.octets) > TEXT_REQUEST && group.octets > 0 {
+                group.requests.push(Vec::new());
+                group.octets = 0;
+            }
+            group.octets += u64::from(part.octets);
+            group.requests.last_mut().expect("never empty").push(*uid);
         }
     }
     let mut raw: HashMap<u32, Vec<u8>> = HashMap::new();
-    for (section, (path, uids)) in groups {
-        let (fetches, failed) =
-            fetch_each(conn, folder, &uids, &format!("(UID BODY.PEEK[{section}])")).await?;
-        unreadable.extend(failed);
-        let wanted = SectionPath::Part(path, None);
-        for f in &fetches {
-            if let (Some(uid), Some(bytes)) = (f.uid, f.section(&wanted)) {
-                raw.insert(uid, bytes.to_vec());
+    for (section, group) in groups {
+        let wanted = SectionPath::Part(group.path, None);
+        for uids in group.requests {
+            let (fetches, failed) =
+                fetch_each(conn, folder, &uids, &format!("(UID BODY.PEEK[{section}])")).await?;
+            unreadable.extend(failed);
+            for f in &fetches {
+                if let (Some(uid), Some(bytes)) = (f.uid, f.section(&wanted)) {
+                    raw.insert(uid, bytes.to_vec());
+                }
             }
         }
     }
@@ -304,26 +326,30 @@ async fn load_texts(
     if jobs.is_empty() {
         return Ok(());
     }
-    let texts = tokio::task::spawn_blocking(move || {
-        jobs.into_iter()
-            .map(|(message_id, text, names)| LoadedText {
-                message_id,
-                text: text.and_then(|(bytes, part)| {
-                    part_text(&bytes, &part.subtype, part.charset.as_deref(), &part.encoding)
-                }),
-                attachments: queries::attachment_names(names.iter().map(String::as_str)),
-            })
-            .collect::<Vec<_>>()
+    let db = conn.core.db.clone();
+    tokio::task::spawn_blocking(move || {
+        while !jobs.is_empty() {
+            let texts: Vec<LoadedText> = jobs
+                .drain(..jobs.len().min(STORE_BATCH))
+                .map(|(id, text, names)| {
+                    let text = text.and_then(|(bytes, part)| {
+                        part_text(&bytes, &part.subtype, part.charset.as_deref(), &part.encoding)
+                    });
+                    let names = queries::attachment_names(names.iter().map(String::as_str));
+                    LoadedText::new(id, text.as_deref(), names)
+                })
+                .collect();
+            db.with_low_priority(|c| {
+                let tx = c.transaction()?;
+                queries::save_texts(&tx, &texts)?;
+                tx.commit()?;
+                Ok(())
+            })?;
+        }
+        Ok::<_, AppError>(())
     })
     .await
-    .map_err(|e| AppError::Other(e.to_string()))?;
-
-    conn.core.db.with(|c| {
-        let tx = c.transaction()?;
-        queries::save_texts(&tx, &texts)?;
-        tx.commit()?;
-        Ok(())
-    })?;
+    .map_err(|e| AppError::Other(e.to_string()))??;
     state.notice(conn, folder.id, false);
     Ok(())
 }
@@ -340,7 +366,7 @@ async fn fetch_each(
     uids: &[u32],
     query: &str,
 ) -> Result<(Vec<Fetch>, Vec<u32>)> {
-    match fetch(conn, folder, &uid_set(uids), query).await {
+    match fetch(conn, folder, uids, query).await {
         Ok(fetches) => return Ok((fetches, Vec::new())),
         Err(e) if !e.is_unreadable_answer() => return Err(e),
         // The connection is out of step after an answer that could not be read.
@@ -349,7 +375,7 @@ async fn fetch_each(
     let mut fetches = Vec::new();
     let mut failed = Vec::new();
     for uid in uids {
-        match fetch(conn, folder, &uid.to_string(), query).await {
+        match fetch(conn, folder, &[*uid], query).await {
             Ok(f) => fetches.extend(f),
             Err(e) if !e.is_unreadable_answer() => return Err(e),
             Err(_) => {
@@ -364,9 +390,9 @@ async fn fetch_each(
     Ok((fetches, failed))
 }
 
-async fn fetch(conn: &mut Conn, folder: &FolderRow, set: &str, query: &str) -> Result<Vec<Fetch>> {
-    let session = conn.ensure_selected(&folder.path).await?;
-    match session.uid_fetch(set, query).await {
+async fn fetch(conn: &mut Conn, folder: &FolderRow, uids: &[u32], query: &str) -> Result<Vec<Fetch>> {
+    let session = conn.ensure_selected(&folder.path, uids).await?;
+    match session.uid_fetch(uid_set(uids), query).await {
         Ok(stream) => collect(stream).await,
         Err(e) => Err(e.into()),
     }

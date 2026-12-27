@@ -1,9 +1,11 @@
 //! Connecting and logging in to IMAP servers over TLS, STARTTLS or (local only) plain TCP.
 
+use std::collections::HashSet;
 use std::fmt::Debug;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use async_imap::imap_proto::{MailboxDatum, Response, Status};
 use async_imap::types::Mailbox;
 use futures::TryStreamExt;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -81,13 +83,18 @@ fn keep_alive(tcp: &TcpStream) {
     }
 }
 
+/// Sends a command as one packet. The library writes tag, command and line end one by one.
+fn buffered(stream: Stream) -> Stream {
+    Box::new(tokio::io::BufWriter::new(stream))
+}
+
 pub async fn connect(cfg: &ServerConfig) -> Result<Client> {
     let tcp = timeout(CONNECT_TIMEOUT, TcpStream::connect((cfg.host.as_str(), cfg.port))).await??;
     tcp.set_nodelay(true).ok();
     keep_alive(&tcp);
     match cfg.security {
         Security::Tls => {
-            let mut client = Client::new(tls_wrap(tcp, &cfg.host).await?);
+            let mut client = Client::new(buffered(tls_wrap(tcp, &cfg.host).await?));
             read_greeting(&mut client).await?;
             Ok(client)
         }
@@ -96,10 +103,12 @@ pub async fn connect(cfg: &ServerConfig) -> Result<Client> {
             read_greeting(&mut plain).await?;
             plain.run_command_and_check_ok("STARTTLS", None).await?;
             // The server sends no new greeting after the handshake.
-            Ok(Client::new(tls_wrap(plain.into_inner(), &cfg.host).await?))
+            Ok(Client::new(buffered(
+                tls_wrap(plain.into_inner(), &cfg.host).await?,
+            )))
         }
         Security::None => {
-            let mut client = Client::new(Box::new(tcp));
+            let mut client = Client::new(buffered(Box::new(tcp)));
             read_greeting(&mut client).await?;
             Ok(client)
         }
@@ -163,6 +172,8 @@ pub struct Caps {
     pub gmail: bool,
     /// Literals that need no round trip (LITERAL+ or LITERAL-).
     pub literal_plus: bool,
+    /// LIST can bring the numbers of every folder along (RFC 5819).
+    pub list_status: bool,
 }
 
 pub async fn capabilities(session: &mut Session) -> Result<Caps> {
@@ -174,6 +185,7 @@ pub async fn capabilities(session: &mut Session) -> Result<Caps> {
         uidplus: caps.has_str("UIDPLUS"),
         gmail: caps.has_str("X-GM-EXT-1"),
         literal_plus: caps.has_str("LITERAL+") || caps.has_str("LITERAL-"),
+        list_status: caps.has_str("LIST-STATUS"),
     })
 }
 
@@ -240,6 +252,47 @@ where
     S: futures::Stream<Item = async_imap::error::Result<T>>,
 {
     Ok(stream.try_collect::<Vec<T>>().await?)
+}
+
+/// The UIDs for each of several searches in the selected folder, in one round trip: all commands go
+/// out at once. The server answers them one after the other, as RFC 3501 5.5 asks for commands
+/// whose answers could be mixed up.
+pub async fn uid_searches<const N: usize>(
+    session: &mut Session,
+    queries: [&str; N],
+) -> Result<[HashSet<u32>; N]> {
+    let mut tags = Vec::with_capacity(N);
+    for query in queries {
+        tags.push(session.run_command(format!("UID SEARCH {query}")).await?);
+    }
+    let mut found = std::array::from_fn(|_| HashSet::new());
+    let mut refused = None;
+    for (tag, uids) in tags.iter().zip(&mut found) {
+        loop {
+            let response = session
+                .read_response()
+                .await
+                .ok_or_else(|| AppError::Network("server closed the connection".into()))??;
+            match response.parsed() {
+                Response::MailboxData(MailboxDatum::Search(list)) => uids.extend(list),
+                Response::Done {
+                    tag: done,
+                    status,
+                    information,
+                    ..
+                } if done == tag => {
+                    // The other answers still have to be read.
+                    if *status != Status::Ok {
+                        let why = information.as_deref().unwrap_or("search refused");
+                        refused = Some(AppError::Imap(why.to_string()));
+                    }
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+    refused.map_or(Ok(found), Err)
 }
 
 /// Formats UIDs as a compact IMAP sequence set, e.g. `1:3,7,9:12`.

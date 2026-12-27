@@ -15,6 +15,7 @@ The frontend never talks to a mail server. It reads data through Tauri commands 
 |---|---|---|
 | `mail:changed` | `{ accountId, folderId? }` | Messages or folders of an account changed in the DB |
 | `sync:status` | `{ accountId, state, error? }` | `idle`, `syncing`, `error`, `auth_required` |
+| `ui:visible` | `true` or `false` | The window was brought back from or put into the notification area |
 
 ## Modules (`src-tauri/src`)
 
@@ -29,6 +30,10 @@ The frontend never talks to a mail server. It reads data through Tauri commands 
 ### `store/`
 
 SQLite in the app data directory with versioned migrations (`store/migrations/NNNN_*.sql`, tracked via `PRAGMA user_version`).
+
+One connection writes (`Db::with`), a few more only read (`Db::read`). In WAL mode neither waits for the other, so a list opens at once while a sync stores its mail. Statements stay compiled per connection. A sync stores in small steps and lets a waiting click go first (`with_low_priority`).
+
+`list.rs` reads the rows of every list. It walks the messages of the view in order of date along an index per folder, looks up only the conversations it meets, and stops once the page is full, so a list costs the same in a mailbox of any size. A test holds it against one plain query over everything. The next page starts after the last row (`Place`), not at a row number.
 
 | Table | Content |
 |---|---|
@@ -46,9 +51,10 @@ SQLite in the app data directory with versioned migrations (`store/migrations/NN
 ### `sync/`
 
 - One supervisor task per account, restarted with exponential backoff on errors.
-- Initial sync fetches the newest 500 messages per folder (headers plus a short preview). After every full sync the background worker loads the headers of older mail in batches of 500 until every visible folder is complete, so lists and search cover the whole mailbox. UIDs do not follow dates in every mailbox, so a window of the highest UIDs can miss recent mail. Scrolling past the end of a list still loads older mail on demand. Once the headers are in, the same worker loads the text of every message for search, see [ADR 0011](adr/0011-full-text-search.md).
-- Incremental sync checks UIDVALIDITY, fetches new UIDs, refreshes flags with CONDSTORE `CHANGEDSINCE` when available (otherwise for the newest window), and detects deletions within the window.
-- A dedicated connection IDLEs on INBOX and syncs it once every time it (re)connects, so mail that arrived while it was down shows up too. Other folders are polled every 5 minutes and when opened.
+- Initial sync fetches the newest 500 messages per folder (the header fields redpanda reads plus a short preview), the first 50 on their own so a list shows at once. After every full sync the background worker loads the headers of older mail in batches of 1000, without previews, until every visible folder is complete, so lists and search cover the whole mailbox. UIDs do not follow dates in every mailbox, so a window of the highest UIDs can miss recent mail. Scrolling past the end of a list still loads older mail on demand. Once the headers are in, the same worker loads the text of every message for search, which also brings the previews of older mail, see [ADR 0011](adr/0011-full-text-search.md).
+- A full sync first compares numbers: with CONDSTORE, a folder whose UIDVALIDITY, UIDNEXT, HIGHESTMODSEQ, message and unread count are those of the last sync is left alone. Servers with LIST-STATUS send these for all folders in one answer, others get a STATUS per folder.
+- Any other folder is opened: new UIDs are fetched and announced right away, then changed flags. With CONDSTORE that is `CHANGEDSINCE`; without it redpanda asks which mails are unread, starred and answered and reads the flags only where that differs from what is stored. The list of all UIDs is only compared when the number of messages says that some are gone, and once an hour in any case, to repair what an earlier sync missed.
+- A dedicated connection IDLEs on INBOX and syncs it once every time it (re)connects, so mail that arrived while it was down shows up too. News starts a sync at once, and a second one 15 seconds later. Mail the user has just moved or deleted is still on the server for a moment; `Actions::removed` keeps such a sync from taking it for new mail. Other folders are polled every 5 minutes and when opened.
 - Each account has four IMAP connections: one for user actions and opening mail, one for the background sync, one that IDLEs, and one for searches on the server, so typing a search never holds up opening a mail.
 - All IMAP connections use TCP keepalive (first probe after 60 s), so one the network dropped silently fails within about 90 seconds and reconnects, instead of an IDLE that stops hearing of new mail.
 - Actions (read, star, move, delete, archive) are applied to the DB first, then sent to the server. Flags a sync read while a mail was being marked or starred are left out, since they may be older than what is stored; the next sync reads them again.
@@ -80,7 +86,8 @@ The window has no native frame (`decorations: false`); the page draws the title 
 ## Frontend (`src`)
 
 - `lib/ipc.ts`: typed wrappers around `invoke` and `listen`.
-- `stores/`: Zustand stores for accounts, folders, messages and UI state.
+- `stores/`: Zustand stores for accounts, folders, messages and UI state. Marking, starring, moving and deleting show at once (`change` in `mail.ts`); the backend then makes the changes in the same order, and a failed one goes back.
+- `lib/refresh.ts`: refreshes the lists after `mail:changed`, at once for the first change and then at most every 250 ms while they keep coming. Only changes that can show in the open list reload it, and nothing is reloaded while the window is hidden (`ui:visible`).
 - `components/`: TitleBar with the download list (Downloads), Sidebar, MessageList (virtualized) with its right-click menu (MessageMenu), ReadingPane, Subscriptions (newsletter senders), Unsubscribe (confirmation dialog), Composer, AccountWizard, Settings.
 - `i18n/`: `en.json` and `de.json` with identical keys.
 
@@ -138,6 +145,10 @@ Download `redpanda_x.y.z_x64-setup.exe` from [Releases](https://github.com/mkj77
 ### macOS
 
 Overlay title bar with the system traffic lights, master key in the Keychain, universal DMG signed with a Developer ID certificate and notarized. Updates replace the app in place, so it has to run from Applications. Not built on macOS yet: dragging attachments out of the window and registering as the default mail app.
+
+## Measuring speed
+
+`src-tauri/bench` makes up a mailbox (6 accounts, 200,000 mails by default) and an IMAP server that answers after a set delay and counts its traffic. `cargo run --release --example bench` measures the first sync (`seed`), the database (`db`) and the regular sync (`sync`). `node scripts/bench-app.mjs` measures the running app from the click to the picture. It runs in a profile of its own: `REDPANDA_PROFILE=<name>` gives redpanda another data folder, key and window, so an installed redpanda is never touched. `tests/sync.rs` uses the same server to check that mails and flags stay those of the server.
 
 ## Checks and code review (CI)
 

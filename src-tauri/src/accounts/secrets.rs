@@ -78,6 +78,17 @@ impl Secrets {
         Self::from_key(&key)
     }
 
+    /// Keeps the key in a file, for a test profile that must not touch the keyring.
+    pub fn load_or_create_file(path: &std::path::Path) -> Result<Secrets> {
+        let failed = |e: std::io::Error| AppError::Secrets(e.to_string());
+        if !path.exists() {
+            let mut key = [0u8; 32];
+            rand::thread_rng().fill_bytes(&mut key);
+            std::fs::write(path, key).map_err(failed)?;
+        }
+        Self::from_key(&std::fs::read(path).map_err(failed)?)
+    }
+
     pub fn from_key(key: &[u8]) -> Result<Secrets> {
         if key.len() != 32 {
             return Err(AppError::Secrets("master key must be 32 bytes".into()));
