@@ -267,7 +267,7 @@ h1 { margin-left: -.048em; font-size: clamp(66px, 9.9vw, 149px); line-height: .9
   border: 1px solid #efbe946e;
   transform: translateY(calc(-50% + (1 - var(--reveal)) * 26cqw)) scale(calc(.49 + var(--reveal) * .51));
   clip-path: inset(0 0 calc((1 - var(--reveal)) * 47%) 0 round 1.35cqw);
-  opacity: var(--reveal);
+  opacity: min(1, calc(var(--reveal) * 2.2));
   box-shadow: 0 4cqw 10cqw #110906ba;
 }
 .dispatch-window img { display: block; width: 100%; height: auto; }
@@ -404,4 +404,3 @@ h1 { margin-left: -.048em; font-size: clamp(66px, 9.9vw, 149px); line-height: .9
   .stage-layout { height: auto; padding-block: clamp(58px, 9vw, 120px); }
   .scene-progress { display: none; }
 }
-
