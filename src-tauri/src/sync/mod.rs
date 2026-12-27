@@ -430,8 +430,11 @@ async fn interactive_worker(
                 // Undo the optimistic local change.
                 match &job {
                     Job::Move { folder_id, uids, .. } | Job::Expunge { folder_id, uids } => {
-                        conn.actions.restored(*folder_id, uids);
-                        let _ = engine::refetch_uids(&mut conn, *folder_id, uids).await;
+                        conn.actions
+                            .restored(*folder_id, &engine::current(&conn, *folder_id, uids));
+                        if engine::refetch_uids(&mut conn, *folder_id, uids).await.is_err() {
+                            conn.actions.not_restored(*folder_id);
+                        }
                     }
                     Job::SetFlag { folder_id, .. } => look_at.push(*folder_id),
                     Job::BringBack {

@@ -496,7 +496,7 @@ async fn a_move_is_taken_back_whenever_the_user_asks() {
     // Before the server hears of the move, while it works on it, while the trash is read, and long
     // after.
     for (round, wait) in [0, 5, 12, 20, 28, 36, 45, 60, 90, 400].into_iter().enumerate() {
-        for account in 0..ACCOUNTS {
+        for (account, before) in before.iter().enumerate() {
             let (inbox, trash) = (s.folder(account, "inbox"), s.folder(account, "trash"));
             let rows = s.list(&inbox, 30);
             let in_trash = s.list(&trash, 500).len();
@@ -523,7 +523,7 @@ async fn a_move_is_taken_back_whenever_the_user_asks() {
             assert_eq!(s.app.undo(action).unwrap().mails, 0, "only once");
             s.sync().await;
             s.same(&format!("taken back after {wait} ms")).await;
-            assert_eq!(s.mails(account), before[account], "round {round}, {account}");
+            assert_eq!(&s.mails(account), before, "round {round}, {account}");
             assert_eq!(s.list(&trash, 500).len(), in_trash);
         }
     }
@@ -541,7 +541,7 @@ async fn several_actions_are_taken_back_one_after_the_other() {
     s.same("first sync").await;
     let before: Vec<_> = (0..ACCOUNTS).map(|a| s.mails(a)).collect();
     for pause in [0, 30, 300] {
-        for account in 0..ACCOUNTS {
+        for (account, before) in before.iter().enumerate() {
             let (inbox, junk) = (s.folder(account, "inbox"), s.folder(account, "junk"));
             let rows = s.list(&inbox, 30);
             let ids: Vec<i64> = rows[..8].iter().map(|m| m.id).collect();
@@ -569,10 +569,10 @@ async fn several_actions_are_taken_back_one_after_the_other() {
             assert_eq!(shown(&s.list(&inbox, 30)), shown(&rows));
             s.sync().await;
             s.same("all taken back").await;
-            assert_eq!(s.mails(account), before[account]);
+            assert_eq!(&s.mails(account), before);
             assert_eq!(
                 s.list(&junk, 500).len(),
-                before[account].keys().filter(|(f, _)| *f == junk.path).count()
+                before.keys().filter(|(f, _)| *f == junk.path).count()
             );
         }
     }
@@ -667,4 +667,61 @@ async fn a_mail_that_is_gone_does_not_come_back() {
     let id = s.list(&trash, 1)[0].id;
     assert_eq!(s.app.delete_messages(&[id], false).unwrap(), None);
     s.same("deleted for good").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_lost_when_the_server_cannot_be_reached() {
+    let s = setup(600).await;
+    s.same("first sync").await;
+    *s.events.failed.lock().unwrap() = Some(Vec::new());
+    // Until nothing fails any more: a move brings a sync of the other folder along.
+    let failed = || async {
+        for _ in 0..200 {
+            let n = |s: &Setup| s.events.failed.lock().unwrap().as_ref().unwrap().len();
+            let before = n(&s);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            if before > 0 && n(&s) == before {
+                let codes = s.events.failed.lock().unwrap().replace(Vec::new()).unwrap();
+                assert!(codes.iter().all(|c| c == "network"), "{codes:?}");
+                return;
+            }
+        }
+        panic!("no failure reported");
+    };
+    let offline = |on: bool| s.server.offline.store(on, std::sync::atomic::Ordering::Relaxed);
+    for account in 0..ACCOUNTS {
+        let (inbox, trash) = (s.folder(account, "inbox"), s.folder(account, "trash"));
+        let before = s.mails(account);
+        let rows = s.list(&inbox, 30);
+        let ids: Vec<i64> = rows[..4].iter().map(|m| m.id).collect();
+
+        // The move gets through, taking it back does not: the mails stay in the trash.
+        let action = s.app.delete_messages(&ids, false).unwrap().unwrap();
+        s.same("deleted").await;
+        let deleted = s.mails(account);
+        assert_ne!(deleted, before);
+        offline(true);
+        s.app.undo(action).unwrap();
+        failed().await;
+        offline(false);
+        s.same("still deleted").await;
+        assert_eq!(s.mails(account), deleted);
+        let back: Vec<i64> = s.list(&trash, 4).iter().map(|m| m.id).collect();
+        s.app.move_messages(&back, inbox.id, false).unwrap();
+        s.same("moved back by hand").await;
+
+        // Neither gets through: the mails never left.
+        let rows = s.list(&inbox, 30);
+        let ids: Vec<i64> = rows[..4].iter().map(|m| m.id).collect();
+        offline(true);
+        let action = s.app.delete_messages(&ids, false).unwrap().unwrap();
+        failed().await;
+        s.app.undo(action).unwrap();
+        assert_eq!(shown(&s.list(&inbox, 30)), shown(&rows));
+        failed().await;
+        assert_eq!(shown(&s.list(&inbox, 30)), shown(&rows));
+        offline(false);
+        s.same("never left").await;
+        assert_eq!(shown(&s.list(&inbox, 30)), shown(&rows));
+    }
 }

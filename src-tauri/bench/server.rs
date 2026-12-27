@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -28,6 +28,8 @@ pub struct Server {
     /// Open connections per account now, and the most there were at once.
     open: Vec<AtomicUsize>,
     most_open: AtomicUsize,
+    /// Hangs up on everyone who asks for something.
+    pub offline: AtomicBool,
 }
 
 impl Server {
@@ -43,6 +45,7 @@ impl Server {
             commands: Mutex::new(BTreeMap::new()),
             open: (0..accounts).map(|_| AtomicUsize::new(0)).collect(),
             most_open: AtomicUsize::new(0),
+            offline: AtomicBool::new(false),
         })
     }
 
@@ -166,6 +169,9 @@ impl Server {
             let name = command_name(&rest);
             *self.commands.lock().unwrap().entry(name.clone()).or_default() += 1;
             tokio::time::sleep_until((arrived + self.rtt).into()).await;
+            if self.offline.load(Ordering::Relaxed) {
+                break Ok(());
+            }
             if name == "IDLE" {
                 if let Err(e) = self.idle(&mut s, &mut write, &mut lines, &tag).await {
                     break Err(e);

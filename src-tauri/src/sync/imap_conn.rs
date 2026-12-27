@@ -2,13 +2,16 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
+use std::io;
+use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use async_imap::imap_proto::{MailboxDatum, Response, ResponseCode, Status, UidSetMember};
 use async_imap::types::Mailbox;
 use futures::TryStreamExt;
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_rustls::rustls::pki_types::ServerName;
@@ -83,9 +86,47 @@ fn keep_alive(tcp: &TcpStream) {
     }
 }
 
+/// Reports a connection the server closed as an error. The library takes the end of the stream for
+/// the end of the answer: a SEARCH would have found nothing and a SELECT an empty folder, and mail
+/// that is still there would count as gone.
+#[derive(Debug)]
+struct EndIsError(Stream);
+
+impl AsyncRead for EndIsError {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let (before, room) = (buf.filled().len(), buf.remaining());
+        let res = Pin::new(&mut self.0).poll_read(cx, buf);
+        if matches!(res, Poll::Ready(Ok(()))) && room > 0 && buf.filled().len() == before {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "server closed the connection",
+            )));
+        }
+        res
+    }
+}
+
+impl AsyncWrite for EndIsError {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+
 /// Sends a command as one packet. The library writes tag, command and line end one by one.
 fn buffered(stream: Stream) -> Stream {
-    Box::new(tokio::io::BufWriter::new(stream))
+    Box::new(tokio::io::BufWriter::new(EndIsError(stream)))
 }
 
 pub async fn connect(cfg: &ServerConfig) -> Result<Client> {

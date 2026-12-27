@@ -190,9 +190,9 @@ export function MessageView({
   const accounts = useMail((s) => s.accounts);
   const [msg, setMsg] = useState<MessageDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // A mail does not change once it is here. One that could not be loaded is tried again when the
-  // list refreshes, the connection may be back.
-  const revision = useMail((s) => (error === null ? 0 : s.revision));
+  // A mail does not change once it is here, except that a newsletter can be unsubscribed from. One
+  // that could not be loaded is tried again when the list refreshes, the connection may be back.
+  const revision = useMail((s) => (error === null && !msg?.unsubscribe ? 0 : s.revision));
   const [allowed, setAllowed] = useState(false);
   const [bodyShown, setBodyShown] = useState(false);
   const autoLoad = useSettings((s) => s.autoLoadImages);

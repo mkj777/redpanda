@@ -95,7 +95,7 @@ impl Moving {
 }
 
 /// A mail to bring back.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ComingBack {
     /// Its UID when it was moved, which the move goes by.
     pub moved_uid: u32,
@@ -106,6 +106,13 @@ pub struct ComingBack {
     pub date: i64,
     /// Its text still has to be loaded for search, which has to wait for the new UID.
     pub text_pending: bool,
+}
+
+/// Without subject and Message-ID, a failed job is written to the log file.
+impl std::fmt::Debug for ComingBack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.uid)
+    }
 }
 
 /// The mails of an account that are on their way back, by folder and UID.
@@ -262,9 +269,9 @@ pub async fn bring_back(
             }
         }
         queries::delete_by_uids(&tx, home.id, &gone)?;
-        queries::recheck_folder(&tx, home.id)?;
-        queries::recheck_folder(&tx, away.id)?;
         tx.commit()?;
+        conn.actions.not_restored(home.id);
+        conn.actions.not_restored(away.id);
         // Moved or deleted again meanwhile, under the UID it had here.
         conn.actions.removing(home.id, left_again.into_iter());
         for (old, new) in &back {
@@ -299,9 +306,9 @@ pub fn give_up(conn: &Conn, home: i64, away: i64, mails: &[ComingBack], moving: 
     conn.core.db.with(|c| {
         let tx = c.transaction()?;
         queries::delete_by_uids(&tx, home, &left)?;
-        queries::recheck_folder(&tx, home)?;
-        queries::recheck_folder(&tx, away)?;
         tx.commit()?;
+        conn.actions.not_restored(home);
+        conn.actions.not_restored(away);
         conn.actions.restored(away, &there);
         for m in mails {
             conn.actions.returning.arrived(home, m.uid);

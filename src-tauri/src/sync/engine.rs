@@ -74,6 +74,10 @@ pub struct Actions {
     /// look like new mail to a sync. They stay in here after that, since a sync may have read the
     /// folder before; a UID is never used again.
     removed: Mutex<HashSet<(i64, u32)>>,
+    /// Folders where a failed move or deletion could not be taken back. The server still has the
+    /// messages but its numbers do not show that they are missing here, so the next sync compares
+    /// these folders message by message. Also those a move was undone between.
+    unrestored: Mutex<HashSet<i64>>,
     /// Messages the user moved and then took back.
     pub returning: Returning,
 }
@@ -94,6 +98,15 @@ impl Actions {
 
     fn removed(&self) -> MutexGuard<'_, HashSet<(i64, u32)>> {
         self.removed.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Fetching the messages back failed. Called while the failed action is still pending.
+    pub fn not_restored(&self, folder_id: i64) {
+        self.unrestored().insert(folder_id);
+    }
+
+    fn unrestored(&self) -> MutexGuard<'_, HashSet<i64>> {
+        self.unrestored.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn queued(&self, job: &Job) {
@@ -287,7 +300,10 @@ impl Conn {
                 if newest >= self.knows_below {
                     session.noop().await?;
                     imap_conn::drain_unsolicited(session);
-                    self.knows_below = newest.saturating_add(1);
+                    // Without UIDs to go by, nothing says how far the session knows now.
+                    if let Some(n) = uids.iter().max() {
+                        self.knows_below = n.saturating_add(1);
+                    }
                 }
             }
             _ => {
@@ -325,7 +341,8 @@ pub async fn sync_account(conn: &mut Conn) -> Result<()> {
     let mut complete = true;
     for folder in folders {
         let res = async {
-            if !compare && caps.condstore && folder.may_be_skipped() {
+            let unrestored = conn.actions.unrestored().contains(&folder.id);
+            if !compare && !unrestored && caps.condstore && folder.may_be_skipped() {
                 let status = match listed.status.get(&folder.path) {
                     Some(s) => Some(*s),
                     None if conn.selected.as_deref() == Some(folder.path.as_str()) => None,
@@ -420,7 +437,7 @@ async fn sync_folder_with(conn: &mut Conn, folder: &FolderRow, compare: bool) ->
         let stored = core
             .db
             .read(|c| queries::uids_in_range(c, folder.id, 0, u32::MAX))?;
-        changed |= drop_missing(&core, &conn.actions, folder.id, stored)?;
+        changed |= drop_missing(conn, folder.id, stored)?;
     } else if let Some(max) = known_max {
         // New messages. They are announced at once, the rest of the sync takes a few more round
         // trips.
@@ -467,7 +484,8 @@ async fn sync_folder_with(conn: &mut Conn, folder: &FolderRow, compare: bool) ->
             && mb.uid_next.is_some()
             && folder.uidnext.is_some()
             && mb.exists as i64 == folder.total + arrived;
-        if compare || !none_gone {
+        let unrestored = conn.actions.unrestored().contains(&folder.id);
+        if compare || unrestored || !none_gone {
             let session = conn.session.as_mut().expect("selected");
             let present = session.uid_search(format!("UID {oldest}:{max}")).await?;
             let local = core
@@ -480,13 +498,14 @@ async fn sync_folder_with(conn: &mut Conn, folder: &FolderRow, compare: bool) ->
                 .copied()
                 .filter(|u| !present.contains(u) && mb.uid_next.is_none_or(|next| *u < next))
                 .collect();
-            changed |= drop_missing(&core, &conn.actions, folder.id, gone)?;
+            changed |= drop_missing(conn, folder.id, gone)?;
             // Messages inside the window that are missing here, dropped by mistake before. A
             // message the user just moved or deleted is missing too until the action reaches the
             // server, so this only runs when no action was queued while the folder was read.
             let lost: Vec<u32> = present.iter().copied().filter(|u| !local.contains(u)).collect();
-            if !lost.is_empty() && conn.actions.all.unchanged_since(actions) {
+            if conn.actions.all.unchanged_since(actions) {
                 changed |= fetch_newest(conn, folder, lost, MAX_LOST).await?;
+                conn.actions.unrestored().remove(&folder.id);
             }
         }
     } else {
@@ -623,19 +642,19 @@ async fn sync_old_unread(conn: &mut Conn, folder: &FolderRow, unseen: &HashSet<u
         changed |= apply_flags(&core, &conn.actions, flags, folder, &fetches)?.unwrap_or(false);
         let present: HashSet<u32> = fetches.iter().filter_map(|f| f.uid).collect();
         let gone = check.into_iter().filter(|u| !present.contains(u)).collect();
-        changed |= drop_missing(&core, &conn.actions, folder.id, gone)?;
+        changed |= drop_missing(conn, folder.id, gone)?;
     }
     Ok(changed)
 }
 
 /// Drops messages the server no longer has, except those the user took back that are still on
 /// their way there. Returns whether any was dropped.
-fn drop_missing(core: &Core, actions: &Actions, folder_id: i64, mut uids: Vec<u32>) -> Result<bool> {
+fn drop_missing(conn: &Conn, folder_id: i64, mut uids: Vec<u32>) -> Result<bool> {
     if uids.is_empty() {
         return Ok(false);
     }
-    core.db.with(|c| {
-        uids.retain(|uid| !actions.returning.is_expected(folder_id, *uid));
+    conn.core.db.with(|c| {
+        uids.retain(|uid| !conn.actions.returning.is_expected(folder_id, *uid));
         Ok(queries::delete_by_uids(c, folder_id, &uids)? > 0)
     })
 }
@@ -1196,7 +1215,7 @@ async fn sync_stored(conn: &mut Conn, folder: &FolderRow) -> Result<bool> {
         changed |= apply_flags(&core, &conn.actions, flags, folder, &fetches)?.unwrap_or(false);
         let present: HashSet<u32> = session.uid_search(format!("UID {}", uid_set(chunk))).await?;
         let gone = chunk.iter().copied().filter(|u| !present.contains(u)).collect();
-        changed |= drop_missing(&core, &conn.actions, folder.id, gone)?;
+        changed |= drop_missing(conn, folder.id, gone)?;
     }
     Ok(changed)
 }
@@ -1289,7 +1308,7 @@ pub async fn fetch_body(conn: &mut Conn, message_id: i64) -> Result<()> {
 // Actions
 
 /// The UIDs messages have now. An action may have been queued while they were on their way back.
-fn current(conn: &Conn, folder_id: i64, uids: &[u32]) -> Vec<u32> {
+pub(super) fn current(conn: &Conn, folder_id: i64, uids: &[u32]) -> Vec<u32> {
     let returning = &conn.actions.returning;
     uids.iter()
         .map(|uid| returning.current(folder_id, *uid))

@@ -11,6 +11,7 @@ A minimal mail client that puts Gmail, Outlook/Microsoft 365 and any IMAP mailbo
 - All accounts in one window, with unified inbox, unread and starred views
 - Sign in with Google or Microsoft in your browser, or use a password for any other provider, with server settings found automatically
 - Instant offline search over mail text and attachment names, and push through IMAP IDLE
+- Undo with Ctrl+Z (Cmd+Z): read, star, archive, move, spam and delete, step by step
 - Private by default: mail HTML is sanitized, remote images stay blocked until you allow them, no telemetry
 - Newsletter overview with one-click unsubscribe
 - Optional MCP server so Claude Code and Claude Desktop can read and send your mail
