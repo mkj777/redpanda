@@ -67,6 +67,20 @@ Compare two builds one after the other on the same computer. `--only open,search
 
 ## Tests
 
+The download site is under `web/`. From the repository root, install its dependencies and run the same checks as CI:
+
+```sh
+pnpm --dir web install --frozen-lockfile
+pnpm --dir web exec playwright install chromium
+bash scripts/check.sh web
+```
+
+For a headless screenshot of the built site, start `pnpm --dir web preview` in the background after the build, then run:
+
+```sh
+pnpm --dir web exec playwright screenshot --viewport-size="1440,900" http://localhost:4173 /tmp/redpanda-website.png
+```
+
 `scripts/check.sh` runs what needs no server besides `tests/sync.rs`, which brings its own. The GreenMail tests need Docker:
 
 ```sh

@@ -2,14 +2,19 @@
 // keys differ, and on translation keys used in code that the English file does not define.
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, extname } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const root = new URL("..", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
+const root = fileURLToPath(new URL("..", import.meta.url));
 const banned = [
   ["\u2014", "em-dash"],
   ["\u00b7", "middle dot"],
 ];
-const scan = ["src", "src-tauri/src", "src-tauri/tests", "docs", "README.md", "index.html"];
-const exts = new Set([".ts", ".tsx", ".json", ".css", ".rs", ".md", ".html", ".sql", ".xml"]);
+const scope = process.argv[2] ?? "all";
+if (!["all", "app", "web"].includes(scope)) throw new Error(`Unknown copy check scope: ${scope}`);
+const app = ["src", "src-tauri/src", "src-tauri/tests", "docs", "README.md", "index.html"];
+const web = ["web/src", "web/public", "web/index.html"];
+const scan = [...(scope === "web" ? [] : app), ...(scope === "app" ? [] : web)];
+const exts = new Set([".ts", ".tsx", ".json", ".css", ".rs", ".md", ".html", ".sql", ".xml", ".txt"]);
 let failures = 0;
 
 function walk(path, out = []) {
@@ -33,24 +38,28 @@ for (const entry of scan) {
   }
 }
 
-const flatten = (obj, prefix = "") =>
-  Object.entries(obj).flatMap(([k, v]) => (typeof v === "object" ? flatten(v, `${prefix}${k}.`) : [`${prefix}${k}`]));
-const en = JSON.parse(readFileSync(join(root, "src/i18n/en.json"), "utf8"));
-const de = JSON.parse(readFileSync(join(root, "src/i18n/de.json"), "utf8"));
-const enKeys = new Set(flatten(en));
-const deKeys = new Set(flatten(de));
-for (const k of enKeys) if (!deKeys.has(k)) (console.error(`de.json is missing ${k}`), failures++);
-for (const k of deKeys) if (!enKeys.has(k)) (console.error(`en.json is missing ${k}`), failures++);
+if (scope !== "web") checkTranslations();
 
-// Static keys used in code: t("a.b") and i18n.t("a.b").
-const pluralBase = new Set([...enKeys].map((k) => k.replace(/_(one|other)$/, "")));
-for (const file of walk(join(root, "src"))) {
-  if (![".ts", ".tsx"].includes(extname(file))) continue;
-  const text = readFileSync(file, "utf8");
-  for (const m of text.matchAll(/\bt\(\s*"([a-zA-Z_.]+)"/g)) {
-    if (!pluralBase.has(m[1])) {
-      console.error(`${file}: unknown translation key ${m[1]}`);
-      failures++;
+function checkTranslations() {
+  const flatten = (obj, prefix = "") =>
+    Object.entries(obj).flatMap(([k, v]) => (typeof v === "object" ? flatten(v, `${prefix}${k}.`) : [`${prefix}${k}`]));
+  const en = JSON.parse(readFileSync(join(root, "src/i18n/en.json"), "utf8"));
+  const de = JSON.parse(readFileSync(join(root, "src/i18n/de.json"), "utf8"));
+  const enKeys = new Set(flatten(en));
+  const deKeys = new Set(flatten(de));
+  for (const k of enKeys) if (!deKeys.has(k)) (console.error(`de.json is missing ${k}`), failures++);
+  for (const k of deKeys) if (!enKeys.has(k)) (console.error(`en.json is missing ${k}`), failures++);
+
+  // Static keys used in code: t("a.b") and i18n.t("a.b").
+  const pluralBase = new Set([...enKeys].map((k) => k.replace(/_(one|other)$/, "")));
+  for (const file of walk(join(root, "src"))) {
+    if (![".ts", ".tsx"].includes(extname(file))) continue;
+    const text = readFileSync(file, "utf8");
+    for (const m of text.matchAll(/\bt\(\s*"([a-zA-Z_.]+)"/g)) {
+      if (!pluralBase.has(m[1])) {
+        console.error(`${file}: unknown translation key ${m[1]}`);
+        failures++;
+      }
     }
   }
 }

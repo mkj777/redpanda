@@ -1,4 +1,4 @@
-@import "tailwindcss";
+@import "tailwindcss" source(".");
 @import "@fontsource-variable/geist";
 
 @custom-variant dark (&:where(.dark, .dark *));
