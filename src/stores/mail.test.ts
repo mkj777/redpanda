@@ -30,6 +30,14 @@ describe("mail store", () => {
     expect(useMail.getState().selectedId).toBe(3);
   });
 
+  it("does not count a mail selected for a removed one as clicked", () => {
+    useMail.getState().select(2);
+    useMail.getState().dropFromList([3]);
+    expect(useMail.getState().byKey).toBe(false);
+    useMail.getState().dropFromList([2]);
+    expect(useMail.getState().byKey).toBe(true);
+  });
+
   it("falls back to the previous message at the end of the list", () => {
     useMail.setState({ selectedId: 4 });
     useMail.getState().dropFromList([4, 3]);

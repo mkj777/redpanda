@@ -42,7 +42,8 @@ interface MailState {
   subscriptions: Subscription[];
   /** The selected sender there, see `subscriptionKey`. */
   selectedSub: string | null;
-  /** The open mail was reached with the keys, which may be on their way further down. */
+  /** The open mail was not clicked: reached with the keys, which may be on their way further down,
+   * or selected because the one before it left the list. */
   byKey: boolean;
   /** Bumped on every refresh, for what is not part of the list itself. */
   revision: number;
@@ -368,6 +369,7 @@ export const useMail = create<MailState>()((set, get) => ({
     set({
       messages: remaining,
       selectedId: nextSelected,
+      byKey: get().byKey || nextSelected !== selectedId,
       picked: picked.filter((id) => !drop.has(id)),
       anchorId: anchorId != null && drop.has(anchorId) ? null : anchorId,
     });

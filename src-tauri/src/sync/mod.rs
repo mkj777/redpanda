@@ -391,7 +391,9 @@ async fn interactive_worker(
                 match &job {
                     Job::Move { folder_id, uids, .. } | Job::Expunge { folder_id, uids } => {
                         conn.actions.restored(*folder_id, uids);
-                        let _ = engine::refetch_uids(&mut conn, *folder_id, uids).await;
+                        if engine::refetch_uids(&mut conn, *folder_id, uids).await.is_err() {
+                            conn.actions.not_restored(*folder_id);
+                        }
                     }
                     Job::SetFlag { folder_id, .. } => undo_flags = Some(*folder_id),
                     _ => {}
