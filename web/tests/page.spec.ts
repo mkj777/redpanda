@@ -110,6 +110,46 @@ test.describe("first impression", () => {
   });
 });
 
+test.describe("search", () => {
+  test("names the app the way people search for it", async ({ page }) => {
+    await open(page);
+    await expect(page).toHaveTitle(/red panda mail/i);
+    await expect(page.locator("main")).toContainText("Red Panda Mail");
+    const data = JSON.parse((await page.locator('script[type="application/ld+json"]').textContent())!);
+    const app = data["@graph"].find((node: { "@type": string }) => node["@type"] === "SoftwareApplication");
+    expect(app.alternateName).toContain("Red Panda Mail");
+  });
+
+  test("lists every page in the sitemap under its own address", async ({ page, request }) => {
+    await github(page);
+    expect(await (await request.get("/robots.txt")).text()).toContain("https://www.redpandamail.app/sitemap.xml");
+    const urls = [...(await (await request.get("/sitemap.xml")).text()).matchAll(/<loc>(.+?)<\/loc>/g)].map((m) => m[1]);
+    expect(urls).toHaveLength(2);
+    for (const url of urls) {
+      await page.goto(new URL(url).pathname);
+      await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", url);
+      await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
+    }
+  });
+
+  test("leads from the home page to the page about Claude", async ({ page }) => {
+    const errors: string[] = [];
+    page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+    page.on("pageerror", (e) => errors.push(String(e)));
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await open(page);
+    await page.getByRole("link", { name: "How Claude works with your mail" }).click();
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("MCP");
+    for (const width of [360, 768, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+    }
+    const { violations } = await new AxeBuilder({ page }).analyze();
+    expect(violations.map((v) => v.id)).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+});
+
 test.describe("download", () => {
   for (const [system, userAgent, href, name] of [
     ["Windows", WINDOWS, EXE, /windows/i],

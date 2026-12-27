@@ -12,7 +12,7 @@ const banned = [
 const scope = process.argv[2] ?? "all";
 if (!["all", "app", "web"].includes(scope)) throw new Error(`Unknown copy check scope: ${scope}`);
 const app = ["src", "src-tauri/src", "src-tauri/tests", "docs", "README.md", "index.html"];
-const web = ["web/src", "web/public", "web/index.html"];
+const web = ["web/src", "web/public", "web/index.html", "web/claude-mcp.html"];
 const scan = [...(scope === "web" ? [] : app), ...(scope === "app" ? [] : web)];
 const exts = new Set([".ts", ".tsx", ".json", ".css", ".rs", ".md", ".html", ".sql", ".xml", ".txt"]);
 let failures = 0;

@@ -220,11 +220,11 @@ h1 {
   background: radial-gradient(ellipse at 80% 100%, #8a431d, #3a2016 72%);
 }
 .feature-claude .feature-text { align-self: center; padding-bottom: clamp(24px, 3vw, 42px); }
-.feature-claude h3 { font-size: clamp(30px, 4vw, 56px); }
+.feature-claude :is(h2, h3) { font-size: clamp(30px, 4vw, 56px); }
 /* Both pictures end at the same height, whatever the width of their card. */
 .feature-search img, .feature-newsletters img { height: clamp(260px, 30vw, 390px); object-fit: cover; object-position: 0 0; }
 .feature-list { grid-column: 1 / -1; display: grid; margin-top: clamp(20px, 3vw, 44px); }
-.feature-list > div {
+.feature-list > :is(div, li) {
   display: grid;
   grid-template-columns: 1fr 1.1fr;
   align-items: baseline;
@@ -232,9 +232,19 @@ h1 {
   border-top: 1px solid var(--line);
   padding-block: 25px;
 }
-.feature-list > div:last-child { border-bottom: 1px solid var(--line); }
-.feature-list dt { font-size: clamp(23px, 2.7vw, 39px); font-weight: 570; letter-spacing: -.06em; line-height: 1.06; }
-.feature-list dd { color: var(--muted); font-size: clamp(15px, 1.3vw, 19px); line-height: 1.5; }
+.feature-list > :last-child { border-bottom: 1px solid var(--line); }
+.feature-list :is(dt, h3) { font-size: clamp(23px, 2.7vw, 39px); font-weight: 570; letter-spacing: -.06em; line-height: 1.06; }
+.feature-list :is(dd, p) { color: var(--muted); font-size: clamp(15px, 1.3vw, 19px); line-height: 1.5; }
+
+.questions { padding-bottom: clamp(80px, 10vw, 145px); }
+.questions .section-lead { margin-top: 0; }
+
+/* The page about Claude, from the parts of the home page. */
+.guide { padding-bottom: clamp(68px, 11vw, 145px); }
+.guide h1 { margin-left: 0; font-size: clamp(44px, 6.6vw, 95px); line-height: .94; letter-spacing: -.055em; text-shadow: none; text-wrap: balance; }
+.guide > section > h2 { font-size: clamp(36px, 4.6vw, 66px); line-height: 1; }
+.guide > section:not(.features) { margin-bottom: clamp(56px, 7vw, 100px); }
+.guide .features { padding-bottom: clamp(56px, 7vw, 100px); }
 
 .get-app {
   background: radial-gradient(ellipse at 14% 82%, #48271c, transparent 72%), #231712;
@@ -281,7 +291,7 @@ h1 {
   .section-lead, .download-layout, .features, .feature-claude { grid-template-columns: 1fr; }
   .feature-claude .feature-text { padding-bottom: 0; }
   .section-lead { gap: 21px; }
-  .feature-list > div { grid-template-columns: .87fr 1.13fr; gap: 15px; }
+  .feature-list > :is(div, li) { grid-template-columns: .87fr 1.13fr; gap: 15px; }
 }
 @media (max-width: 380px) {
   .shell { width: calc(100% - 32px); }

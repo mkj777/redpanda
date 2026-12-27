@@ -1,5 +1,4 @@
-import { StrictMode } from "react";
 import { renderToString } from "react-dom/server";
-import { App } from "./App";
+import { pageFor } from "./pages";
 
-export const html = () => renderToString(<StrictMode><App /></StrictMode>);
+export const html = (path: string) => renderToString(pageFor(path));

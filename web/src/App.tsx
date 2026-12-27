@@ -3,12 +3,12 @@ import { ActionIcon } from "./ActionIcon";
 import { Hero } from "./Hero";
 import { LATEST, REPO, useInstallers, usePlatform } from "./releases";
 
-function GitHubMark() {
+export function GitHubMark() {
   return <img className="github-mark" src="/github-mark.svg" width={18} height={18} alt="" />;
 }
 
-function Brand() {
-  return <a className="brand inline-flex items-center gap-2" href="#top"><img src="/icon.svg" width={28} height={28} alt="" />redpanda</a>;
+export function Brand({ href = "#top" }: { href?: string }) {
+  return <a className="brand inline-flex items-center gap-2" href={href}><img src="/icon.svg" width={28} height={28} alt="" />redpanda</a>;
 }
 
 function ProductPreview() {
@@ -61,6 +61,7 @@ function Features() {
         <div className="feature-text">
           <h3>Let Claude help with your mail.</h3>
           <p>Switch on the built-in MCP server, and Claude Code or Claude Desktop can search, read, draft and send. It stays off until you want it.</p>
+          <a className="text-link" href="/claude-mcp">How Claude works with your mail</a>
         </div>
         <picture>
           <source media="(max-width: 700px)" srcSet="/feature-claude-phone.webp" width={368} height={440} />
@@ -69,21 +70,38 @@ function Features() {
       </article>
       <article className="feature feature-search">
         <div className="feature-text">
-          <h3>Find it offline.</h3>
-          <p>Search message text and attachment names instantly, even without a connection.</p>
+          <h3>Search your mail offline.</h3>
+          <p>Find message text and attachment names instantly, even without a connection.</p>
         </div>
         <img src="/feature-search.webp" width={760} height={460} loading="lazy" decoding="async" alt="Searching for Copenhagen shows three mails, one of them open" />
       </article>
       <article className="feature feature-newsletters">
         <div className="feature-text">
-          <h3>Leave the list.</h3>
-          <p>See your newsletters in one place and unsubscribe in a click.</p>
+          <h3>Unsubscribe in a click.</h3>
+          <p>See your newsletters in one place and leave the ones you no longer read.</p>
         </div>
         <img src="/feature-newsletters.webp" width={384} height={460} loading="lazy" decoding="async" alt="Newsletter senders with their number of emails and an unsubscribe button" />
       </article>
       <dl className="feature-list">
         <div><dt>Sign in your way.</dt><dd>Use Google or Microsoft in your browser, or let redpanda find the server settings of any other provider.</dd></div>
         <div><dt>Keep mail private.</dt><dd>No telemetry. Email HTML is sanitized and remote images stay blocked until you allow them.</dd></div>
+      </dl>
+    </section>
+  );
+}
+
+function Questions() {
+  return (
+    <section className="questions shell" aria-labelledby="questions-title">
+      <div className="section-lead">
+        <h2 id="questions-title">Red Panda Mail,<br />in short.</h2>
+        <p>redpanda is a mail client for your desktop. You can also call it Red Panda Mail, like its address, redpandamail.app.</p>
+      </div>
+      <dl className="feature-list">
+        <div><dt>Which accounts work?</dt><dd>Gmail, Outlook.com, Microsoft 365, iCloud, Yahoo, GMX and any other mailbox with IMAP. Many companies and universities have to approve redpanda for Microsoft 365 first.</dd></div>
+        <div><dt>Where is my mail kept?</dt><dd>On your computer. redpanda talks to your mail servers directly, with no server of its own in between. Passwords and sign-ins are stored encrypted.</dd></div>
+        <div><dt>What does it cost?</dt><dd>Nothing. The source is on GitHub under the MIT license.</dd></div>
+        <div><dt>Is this the streaming platform?</dt><dd>No. The Redpanda for data streaming is a different product by a different company. This red panda only does mail.</dd></div>
       </dl>
     </section>
   );
@@ -113,6 +131,7 @@ export function App() {
         />
         <ProductPreview />
         <Features />
+        <Questions />
         <section className="get-app" id="download-options" aria-labelledby="download-title">
           <div className="shell download-layout">
             <div>
