@@ -88,7 +88,14 @@
     "junked_one": "Marked as spam",
     "junked_other": "{{count}} conversations marked as spam",
     "notJunk_one": "Moved to the inbox",
-    "notJunk_other": "{{count}} conversations moved to the inbox"
+    "notJunk_other": "{{count}} conversations moved to the inbox",
+    "moved_one": "Moved",
+    "moved_other": "{{count}} conversations moved"
+  },
+  "undo": {
+    "action": "Undo",
+    "done": "Undid “{{what}}”",
+    "gone": "This can no longer be undone."
   },
   "archive": {
     "missing": "This account has no archive folder yet.",
@@ -412,6 +419,7 @@
     "delete": "Delete",
     "star": "Star or remove star",
     "unread": "Mark as read or unread",
+    "undo": "Undo the last action",
     "search": "Search",
     "send": "Send message"
   },

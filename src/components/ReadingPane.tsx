@@ -429,13 +429,11 @@ function Conversation({ summary }: { summary: MessageSummary }) {
     for (const m of showing) opened.current.set(m.id, m);
     if (leaving.current) return;
     const mark = () => {
-      for (const m of showing) {
-        // Once per mail, so one marked unread again by hand stays unread.
-        if (marked.current.has(m.id)) continue;
-        marked.current.add(m.id);
-        const restRead = (thread ?? []).every((x) => x.seen || marked.current.has(x.id));
-        void markSeen(m, restRead ? summary.id : null);
-      }
+      // Once per mail, so one marked unread again by hand or with Ctrl+Z stays unread.
+      const fresh = showing.filter((m) => !marked.current.has(m.id));
+      for (const m of fresh) marked.current.add(m.id);
+      const restRead = (thread ?? []).every((x) => x.seen || marked.current.has(x.id));
+      void markSeen(fresh, restRead ? summary.id : null);
     };
     // A click means this mail. The arrow keys pass over many on the way to it.
     if (!useMail.getState().byKey) return mark();
@@ -445,7 +443,7 @@ function Conversation({ summary }: { summary: MessageSummary }) {
   useEffect(
     () => () => {
       if (!leaving.current || useMail.getState().selectedId === summary.id) return;
-      for (const m of opened.current.values()) void markSeen(m);
+      void markSeen([...opened.current.values()]);
     },
     [summary.id],
   );

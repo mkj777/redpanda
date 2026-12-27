@@ -88,7 +88,14 @@
     "junked_one": "Als Spam markiert",
     "junked_other": "{{count}} Konversationen als Spam markiert",
     "notJunk_one": "In den Posteingang verschoben",
-    "notJunk_other": "{{count}} Konversationen in den Posteingang verschoben"
+    "notJunk_other": "{{count}} Konversationen in den Posteingang verschoben",
+    "moved_one": "Verschoben",
+    "moved_other": "{{count}} Konversationen verschoben"
+  },
+  "undo": {
+    "action": "Rückgängig",
+    "done": "„{{what}}“ rückgängig gemacht",
+    "gone": "Das lässt sich nicht mehr rückgängig machen."
   },
   "archive": {
     "missing": "Dieses Konto hat noch keinen Archivordner.",
@@ -412,6 +419,7 @@
     "delete": "Löschen",
     "star": "Markieren oder Markierung entfernen",
     "unread": "Als gelesen oder ungelesen markieren",
+    "undo": "Letzte Aktion rückgängig machen",
     "search": "Suchen",
     "send": "Nachricht senden"
   },

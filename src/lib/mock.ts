@@ -454,6 +454,32 @@ function changed(accountId: string, folderId: number | null = null) {
   emit("mail:changed", { accountId, folderId });
 }
 
+/** What each action did, to take it back. */
+const undoable = new Map<number, { ids: number[]; revert: () => void }>();
+let actionSeq = 1;
+
+/** Runs an action on mails and remembers how they were. */
+function tracked(ids: number[], act: () => void) {
+  const before = messages.filter((m) => ids.includes(m.id)).map((m) => ({ ...m }));
+  act();
+  const changedMails = before.filter((b) => {
+    const m = messages.find((x) => x.id === b.id)!;
+    return m.seen !== b.seen || m.flagged !== b.flagged || m.folderId !== b.folderId || m.deleted !== b.deleted;
+  });
+  if (!changedMails.length) return null;
+  undoable.set(actionSeq, {
+    ids: changedMails.map((m) => m.id),
+    revert: () => {
+      for (const { id, seen, flagged, folderId, deleted } of changedMails) {
+        const m = messages.find((x) => x.id === id)!;
+        Object.assign(m, { seen, flagged, folderId, deleted });
+        changed(m.accountId);
+      }
+    },
+  });
+  return actionSeq++;
+}
+
 function moveTo(ids: number[], role: FolderRole | number) {
   for (const id of ids) {
     const m = messages.find((x) => x.id === id);
@@ -665,38 +691,49 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown>): Pr
     }
     case "set_flags": {
       const { ids, flag, value } = args as { ids: number[]; flag: "seen" | "flagged"; value: boolean };
-      for (const id of ids) {
-        const m = messages.find((x) => x.id === id);
-        if (m) {
-          m[flag] = value;
-          changed(m.accountId, m.folderId);
+      return tracked(ids, () => {
+        for (const id of ids) {
+          const m = messages.find((x) => x.id === id);
+          if (m) {
+            m[flag] = value;
+            changed(m.accountId, m.folderId);
+          }
         }
-      }
-      return null;
+      });
     }
-    case "move_messages":
-      moveTo(args.ids as number[], args.targetFolderId as number);
-      return null;
-    case "delete_messages":
-      moveTo(args.ids as number[], "trash");
-      return null;
-    case "mark_junk":
-      moveTo(args.ids as number[], args.junk ? "junk" : "inbox");
-      return null;
+    case "move_messages": {
+      const ids = args.ids as number[];
+      return tracked(ids, () => moveTo(ids, args.targetFolderId as number));
+    }
+    case "delete_messages": {
+      const ids = args.ids as number[];
+      return tracked(ids, () => moveTo(ids, "trash"));
+    }
+    case "mark_junk": {
+      const ids = args.ids as number[];
+      return tracked(ids, () => moveTo(ids, args.junk ? "junk" : "inbox"));
+    }
+    case "undo": {
+      const action = undoable.get(args.action as number);
+      undoable.delete(args.action as number);
+      action?.revert();
+      return { mails: action?.ids.length ?? 0, ids: (action?.ids ?? []).map((id) => [id, id]) };
+    }
     case "archive_messages": {
       const ids = args.ids as number[];
       const m = messages.find((x) => x.id === ids[0]);
       if (m && m.accountId === "acc-gmx" && !folders.some((f) => f.accountId === "acc-gmx" && f.role === "archive"))
         throw { code: "no_archive_folder", message: "no archive folder" };
-      for (const id of ids) {
-        const msg = messages.find((x) => x.id === id);
-        if (!msg) continue;
-        if (msg.accountId === "acc-gmail") {
-          msg.deleted = true;
-          changed(msg.accountId);
-        } else moveTo([id], "archive");
-      }
-      return null;
+      return tracked(ids, () => {
+        for (const id of ids) {
+          const msg = messages.find((x) => x.id === id);
+          if (!msg) continue;
+          if (msg.accountId === "acc-gmail") {
+            msg.deleted = true;
+            changed(msg.accountId);
+          } else moveTo([id], "archive");
+        }
+      });
     }
     case "create_archive_folder":
       addFolder(String(args.accountId), "Archive", "Archive", "archive");

@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { api, type Account, type AppSettings } from "@/lib/ipc";
 import { DefaultMailSetting } from "./DefaultMail";
 import { errorText } from "@/lib/actions";
+import { isMac } from "@/lib/platform";
 import { resolveLanguage } from "@/i18n";
 import { cn } from "@/lib/format";
 import { useMail } from "@/stores/mail";
@@ -227,6 +228,7 @@ const SHORTCUTS: [string, string][] = [
   ["#", "shortcuts.delete"],
   ["S", "shortcuts.star"],
   ["U", "shortcuts.unread"],
+  [isMac ? "Cmd + Z" : "Ctrl + Z", "shortcuts.undo"],
   ["/", "shortcuts.search"],
   ["Ctrl + Enter", "shortcuts.send"],
 ];

@@ -29,7 +29,8 @@ interface UiState {
   closeComposer: () => void;
   setWizardOpen: (open: boolean) => void;
   setSettingsOpen: (open: boolean) => void;
-  toast: (text: string, tone?: Toast["tone"], action?: Toast["action"]) => void;
+  /** Returns the id to dismiss it with. */
+  toast: (text: string, tone?: Toast["tone"], action?: Toast["action"]) => number;
   dismissToast: (id: number) => void;
 }
 
@@ -50,6 +51,7 @@ export const useUi = create<UiState>()((set, get) => ({
     const id = toastSeq++;
     set({ toasts: [...get().toasts.slice(-3), { id, text, tone, action }] });
     setTimeout(() => get().dismissToast(id), tone === "error" || action ? 8000 : 4000);
+    return id;
   },
   dismissToast: (id) => set({ toasts: get().toasts.filter((t) => t.id !== id) }),
 }));

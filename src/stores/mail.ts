@@ -53,7 +53,7 @@ interface MailState {
   refreshAll: () => Promise<void>;
   /** Shows a change to rows of the list at once and then has the backend make it. When that fails
    * the rows go back to what is stored, and the error is thrown. */
-  change: (ids: number[], change: RowChange, save: () => Promise<unknown>) => Promise<void>;
+  change: <T>(ids: number[], change: RowChange, save: () => Promise<T>) => Promise<T>;
   setAccountStatus: (accountId: string, state: SyncState, error: string | null) => void;
   setView: (view: View) => void;
   search: (query: string) => void;
@@ -229,8 +229,9 @@ export const useMail = create<MailState>()((set, get) => ({
     else set({ messages: withUnsaved(get().messages) });
     const saved = saving.then(save);
     saving = saved.catch(() => undefined);
+    let result;
     try {
-      await saved;
+      result = await saved;
     } catch (e) {
       unsaved.splice(unsaved.indexOf(entry), 1);
       await get().refreshList();
@@ -239,6 +240,7 @@ export const useMail = create<MailState>()((set, get) => ({
     unsaved.splice(unsaved.indexOf(entry), 1);
     // A list asked for before the change was made may arrive without it.
     if (reading > 0) void get().refreshList();
+    return result;
   },
 
   setAccountStatus: (accountId, state, error) => {

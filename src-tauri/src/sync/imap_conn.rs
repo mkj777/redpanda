@@ -1,11 +1,11 @@
 //! Connecting and logging in to IMAP servers over TLS, STARTTLS or (local only) plain TCP.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use async_imap::imap_proto::{MailboxDatum, Response, Status};
+use async_imap::imap_proto::{MailboxDatum, Response, ResponseCode, Status, UidSetMember};
 use async_imap::types::Mailbox;
 use futures::TryStreamExt;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -293,6 +293,71 @@ pub async fn uid_searches<const N: usize>(
         }
     }
     refused.map_or(Ok(found), Err)
+}
+
+/// What a server says about messages it moved or copied (COPYUID, RFC 4315).
+#[derive(Debug, Clone, Default)]
+pub struct Moved {
+    /// Of the folder they are in now.
+    pub uidvalidity: Option<u32>,
+    /// From the UID each message had to the one it got. Empty when the server does not say.
+    pub uids: HashMap<u32, u32>,
+}
+
+/// Moves or copies messages of the selected folder and reads where they went.
+pub async fn transfer(session: &mut Session, uids: &[u32], target: &str, copy: bool) -> Result<Moved> {
+    if target.contains(['\r', '\n']) {
+        return Err(AppError::Invalid("folder name".into()));
+    }
+    let name = target.replace('\\', "\\\\").replace('"', "\\\"");
+    let command = if copy { "COPY" } else { "MOVE" };
+    let tag = session
+        .run_command(format!("UID {command} {} \"{name}\"", uid_set(uids)))
+        .await?;
+    let mut moved = Moved::default();
+    loop {
+        let response = session
+            .read_response()
+            .await
+            .ok_or_else(|| AppError::Network("server closed the connection".into()))??;
+        let (code, end) = match response.parsed() {
+            Response::Data { code, .. } => (code, None),
+            Response::Done {
+                tag: done,
+                status,
+                code,
+                information,
+            } if *done == tag => (code, Some((status, information))),
+            _ => continue,
+        };
+        if let Some(ResponseCode::CopyUid(uidvalidity, from, to)) = code {
+            let (from, to) = (uid_list(from), uid_list(to));
+            if from.len() == to.len() {
+                moved.uidvalidity = Some(*uidvalidity);
+                moved.uids.extend(from.into_iter().zip(to));
+            }
+        }
+        match end {
+            Some((Status::Ok, _)) => return Ok(moved),
+            Some((_, why)) => {
+                return Err(AppError::Imap(
+                    why.as_deref().unwrap_or("move refused").to_string(),
+                ));
+            }
+            None => {}
+        }
+    }
+}
+
+fn uid_list(set: &[UidSetMember]) -> Vec<u32> {
+    let mut out = Vec::new();
+    for member in set {
+        match member {
+            UidSetMember::Uid(uid) => out.push(*uid),
+            UidSetMember::UidRange(range) => out.extend(range.clone()),
+        }
+    }
+    out
 }
 
 /// Formats UIDs as a compact IMAP sequence set, e.g. `1:3,7,9:12`.

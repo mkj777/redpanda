@@ -28,6 +28,8 @@ const ACCOUNTS: usize = 2;
 struct Events {
     synced: Mutex<HashMap<String, usize>>,
     changed: Mutex<usize>,
+    /// Codes of failed actions, in a test that expects some.
+    failed: Mutex<Option<Vec<String>>>,
 }
 
 impl EventSink for Events {
@@ -38,7 +40,10 @@ impl EventSink for Events {
                 let id = payload["accountId"].as_str().unwrap().to_string();
                 *self.synced.lock().unwrap().entry(id).or_default() += 1;
             }
-            "action:failed" => panic!("{payload}"),
+            "action:failed" => match &mut *self.failed.lock().unwrap() {
+                Some(failed) => failed.push(payload["error"]["code"].as_str().unwrap().into()),
+                None => panic!("{payload}"),
+            },
             _ => {}
         }
     }
@@ -134,6 +139,31 @@ impl Setup {
             }
             all
         })
+    }
+
+    /// Every mail on the server by folder and what it is, whatever its UID.
+    fn mails(&self, account: usize) -> BTreeMap<(String, u32), u8> {
+        self.server.look(account, |a| {
+            let mails = a
+                .folders
+                .iter()
+                .flat_map(|f| f.mails.iter().map(|m| ((f.path.clone(), m.no), m.flags)));
+            mails.collect()
+        })
+    }
+
+    fn folder(&self, account: usize, role: &str) -> Folder {
+        let folders = self.app.list_folders(false).unwrap().folders;
+        let id = format!("k{account}");
+        folders
+            .into_iter()
+            .find(|f| f.role == role && f.account_id == id)
+            .unwrap()
+    }
+
+    fn list(&self, folder: &Folder, limit: u32) -> Vec<MessageSummary> {
+        let view = View::Folder { folder_id: folder.id };
+        self.app.list_messages(&view, 0, limit, false).unwrap().items
     }
 
     fn stored(&self, account: usize) -> Mails {
@@ -440,4 +470,201 @@ async fn a_sync_without_news_is_cheap_and_silent() {
         0,
         "nothing changed, so nothing to draw"
     );
+}
+
+/// What a list shows of a mail besides its id.
+fn shown(rows: &[MessageSummary]) -> Vec<(String, i64, bool, bool)> {
+    rows.iter()
+        .map(|m| (m.subject.clone(), m.date, m.seen, m.flagged))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_is_taken_back_whenever_the_user_asks() {
+    let s = setup_with(600, 15).await;
+    s.same("first sync").await;
+    // Read and unread ones in turn.
+    for account in 0..ACCOUNTS {
+        for (i, m) in s.list(&s.folder(account, "inbox"), 20).iter().enumerate() {
+            s.app
+                .set_flags(&[m.id], FlagKind::Seen, i % 2 == 0, None)
+                .unwrap();
+        }
+    }
+    s.same("marked").await;
+    let before: Vec<_> = (0..ACCOUNTS).map(|a| s.mails(a)).collect();
+    // Before the server hears of the move, while it works on it, while the trash is read, and long
+    // after.
+    for (round, wait) in [0, 5, 12, 20, 28, 36, 45, 60, 90, 400].into_iter().enumerate() {
+        for account in 0..ACCOUNTS {
+            let (inbox, trash) = (s.folder(account, "inbox"), s.folder(account, "trash"));
+            let rows = s.list(&inbox, 30);
+            let in_trash = s.list(&trash, 500).len();
+            let picked = &rows[round..round + 6];
+            assert_eq!(picked.iter().filter(|m| m.seen).count(), 3);
+            let ids: Vec<i64> = picked.iter().map(|m| m.id).collect();
+            if round % 2 == 0 {
+                s.app.sync_now(None);
+            }
+            let action = s.app.delete_messages(&ids, false).unwrap().unwrap();
+            assert!(s.list(&inbox, 30).iter().all(|m| !ids.contains(&m.id)));
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            let undone = s.app.undo(action).unwrap();
+            assert_eq!(undone.mails, 6);
+            // At once, and then without a gap and never twice.
+            for _ in 0..60 {
+                assert_eq!(
+                    shown(&s.list(&inbox, 30)),
+                    shown(&rows),
+                    "round {round}, {account}"
+                );
+                tokio::time::sleep(Duration::from_millis(4)).await;
+            }
+            assert_eq!(s.app.undo(action).unwrap().mails, 0, "only once");
+            s.sync().await;
+            s.same(&format!("taken back after {wait} ms")).await;
+            assert_eq!(s.mails(account), before[account], "round {round}, {account}");
+            assert_eq!(s.list(&trash, 500).len(), in_trash);
+        }
+    }
+    s.texts_loaded().await;
+    assert_eq!(
+        s.count("SELECT COUNT(*) FROM messages"),
+        s.count("SELECT COUNT(*) FROM messages_fts")
+    );
+    assert_eq!(s.count("SELECT COUNT(*) FROM messages WHERE text_state = 2"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn several_actions_are_taken_back_one_after_the_other() {
+    let s = setup_with(600, 15).await;
+    s.same("first sync").await;
+    let before: Vec<_> = (0..ACCOUNTS).map(|a| s.mails(a)).collect();
+    for pause in [0, 30, 300] {
+        for account in 0..ACCOUNTS {
+            let (inbox, junk) = (s.folder(account, "inbox"), s.folder(account, "junk"));
+            let rows = s.list(&inbox, 30);
+            let ids: Vec<i64> = rows[..8].iter().map(|m| m.id).collect();
+            let mut steps = Vec::new();
+            let pause = Duration::from_millis(pause);
+            steps.extend(s.app.set_flags(&ids, FlagKind::Seen, true, None).unwrap());
+            tokio::time::sleep(pause).await;
+            steps.extend(s.app.set_flags(&ids[..3], FlagKind::Flagged, true, None).unwrap());
+            tokio::time::sleep(pause).await;
+            steps.extend(s.app.mark_junk(&ids[1..5], true, false).unwrap());
+            tokio::time::sleep(pause).await;
+            steps.extend(s.app.delete_messages(&[ids[0], ids[6]], false).unwrap());
+            tokio::time::sleep(pause).await;
+            steps.extend(s.app.set_flags(&ids[7..], FlagKind::Seen, false, None).unwrap());
+            assert_eq!(steps.len(), 5);
+            // Marking what is marked already is nothing to take back.
+            assert_eq!(
+                s.app.set_flags(&ids[7..], FlagKind::Seen, false, None).unwrap(),
+                None
+            );
+            for action in steps.into_iter().rev() {
+                assert!(s.app.undo(action).unwrap().mails > 0);
+                tokio::time::sleep(pause / 2).await;
+            }
+            assert_eq!(shown(&s.list(&inbox, 30)), shown(&rows));
+            s.sync().await;
+            s.same("all taken back").await;
+            assert_eq!(s.mails(account), before[account]);
+            assert_eq!(
+                s.list(&junk, 500).len(),
+                before[account].keys().filter(|(f, _)| *f == junk.path).count()
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mail_on_its_way_back_can_be_marked_and_moved() {
+    let s = setup_with(600, 15).await;
+    s.same("first sync").await;
+    for wait in [0, 25, 200] {
+        for account in 0..ACCOUNTS {
+            let (inbox, trash) = (s.folder(account, "inbox"), s.folder(account, "trash"));
+            let before = s.mails(account);
+            let rows = s.list(&inbox, 3);
+            let action = s
+                .app
+                .delete_messages(&[rows[0].id, rows[1].id], false)
+                .unwrap()
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            let undone = s.app.undo(action).unwrap();
+            let now = |id: i64| undone.ids.iter().find(|(was, _)| *was == id).unwrap().1;
+            let (first, second) = (now(rows[0].id), now(rows[1].id));
+            let starred = s
+                .app
+                .set_flags(&[first], FlagKind::Flagged, !rows[0].flagged, None)
+                .unwrap();
+            let again = s.app.move_messages(&[second], trash.id, false).unwrap();
+            // Reading waits until the mail is back.
+            let detail = s.app.get_message(first).await.unwrap();
+            assert_eq!(detail.summary.subject, rows[0].subject);
+            s.sync().await;
+            s.same("marked and moved").await;
+            let after = s.mails(account);
+            assert_eq!(after.len(), before.len());
+            assert_eq!(
+                after.iter().filter(|(k, v)| before.get(*k) != Some(*v)).count(),
+                2
+            );
+            s.app.undo(again.unwrap()).unwrap();
+            s.app.undo(starred.unwrap()).unwrap();
+            s.sync().await;
+            s.same("and back").await;
+            assert_eq!(s.mails(account), before);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mail_that_is_gone_does_not_come_back() {
+    let s = setup(600).await;
+    s.same("first sync").await;
+    *s.events.failed.lock().unwrap() = Some(Vec::new());
+    for account in 0..ACCOUNTS {
+        let (inbox, trash) = (s.folder(account, "inbox"), s.folder(account, "trash"));
+        let rows = s.list(&inbox, 3);
+        let action = s
+            .app
+            .delete_messages(&[rows[0].id, rows[1].id], false)
+            .unwrap()
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        s.same("deleted").await;
+        // Someone else empties the trash, except for one of the two.
+        s.server.change(account, |a| {
+            let f = a.folders.iter_mut().find(|f| f.path == trash.path).unwrap();
+            let last = f.mails.pop().unwrap();
+            f.mails.clear();
+            f.mails.push(last);
+            f.modseq += 1;
+        });
+        s.app.undo(action).unwrap();
+        for _ in 0..100 {
+            if s.events.failed.lock().unwrap().as_ref().unwrap().len() > account {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            s.events.failed.lock().unwrap().as_ref().unwrap()[account],
+            "not_found"
+        );
+        s.sync().await;
+        s.same("one is back, one is gone").await;
+        assert_eq!(s.list(&trash, 10).len(), 0);
+    }
+    // Deleting in the trash is for good, so there is nothing to take back.
+    let (inbox, trash) = (s.folder(0, "inbox"), s.folder(0, "trash"));
+    let id = s.list(&inbox, 1)[0].id;
+    s.app.delete_messages(&[id], false).unwrap().unwrap();
+    s.same("in the trash").await;
+    let id = s.list(&trash, 1)[0].id;
+    assert_eq!(s.app.delete_messages(&[id], false).unwrap(), None);
+    s.same("deleted for good").await;
 }
