@@ -175,7 +175,7 @@ impl<'a> Element<'a> {
         };
         element.gone = on(Property::Display)
             || on(Property::Opacity)
-            || element.name == "template"
+            || matches!(element.name.as_ref(), "template" | "noscript" | "svg" | "math")
             || boxed
                 && on(Property::Overflow)
                 && [
@@ -936,6 +936,22 @@ mod tests {
         sees("One <a href=\"https://exam", "One");
     }
 
+    /// The reading pane shows the mail after `sanitize_html`, so nothing may be missing or extra
+    /// compared to that.
+    #[test]
+    fn the_reading_pane_shows_the_same_text() {
+        for html in [
+            "<html><head><title>x</title></head><body><p>One</p></body></html>",
+            "<template><p>x</p></template><p>One</p>",
+            "<body><style>.a{display:none}</style><div class=\"a\">x</div><p hidden>Two</p><button>Three</button></body>",
+            "<o:p>One</o:p><textarea>Two</textarea><iframe src=\"x\">Three</iframe><object>Four</object>",
+            "<svg><text>x</text></svg><select><option>One</option></select><p>Two</p>",
+        ] {
+            let pane = super::super::sanitize::sanitize_html(html, &Default::default()).html;
+            assert_eq!(html_to_text(html), html_to_text(&pane), "{html}\n{pane}");
+        }
+    }
+
     #[test]
     fn odd_markup_is_read() {
         sees("1 < 2 and <3", "1 < 2 and <3");
@@ -944,6 +960,10 @@ mod tests {
         sees("<a href=\"x>One</a> two", "One two");
         sees("<p =x \u{e4}=\u{f6}>One</p>", "One");
         sees("<template><p>x</p></template>One", "One");
+        sees(
+            "<noscript><xml><o:PixelsPerInch>96</o:PixelsPerInch></xml></noscript>One",
+            "One",
+        );
         sees("", "");
         sees("<", "<");
         sees("</", "</");

@@ -64,6 +64,7 @@ One connection writes (`Db::with`), a few more only read (`Db::read`). In WAL mo
 ### `mime/`
 
 - `parse.rs`: turns raw RFC 5322 messages into text, HTML and attachments (mail-parser), builds previews and thread keys. Attachment names go through `safe_file_name` before anything is written to disk.
+- `visible.rs`: leaves text out that the HTML hides (`display: none`, font size zero, a box without height and the like, on the element or in a style sheet), so previews, search and MCP get what the opened mail shows.
 - `sanitize.rs`: ammonia allow list, inlines `cid:` images as data URLs, blocks remote images unless allowed.
 
 ### `send/`

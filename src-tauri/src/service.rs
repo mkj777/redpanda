@@ -197,7 +197,7 @@ impl App {
         // Mails whose text was only read ahead get it again from the server, newest first. Until
         // then their preview is cleaned as it is.
         let mut after = 0;
-        while let Some(last) = db.with_low_priority(|c| queries::reload_texts(c, after, 2000))? {
+        while let Some(last) = db.with_low_priority(|c| queries::reload_texts(c, after, 500))? {
             after = last;
         }
         let mut after = 0;

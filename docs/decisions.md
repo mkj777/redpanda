@@ -18,3 +18,4 @@ One line per decision, with date.
 - 2026-12-26: A mail opened with a click is marked as read at once; reached with the arrow keys it still takes 400 ms, so passing over mails does not mark them.
 - 2026-12-26: A Microsoft client ID can be typed in the account wizard and is stored with that account, not in `oauth.json`, because tokens only renew with the app they came from and an ID an organization registered for itself must not touch other accounts.
 - 2026-12-26: An Exchange Online account whose organization blocks SMTP is added for reading, and the wizard says so; any other SMTP error still stops the setup.
+- 2026-12-27: Texts and previews hold only what the opened mail shows. A small reader of the usual ways to hide text does it, in doubt the text stays; rendering every mail would be exact but far too slow for a whole mailbox. For mail that was not opened the text is read from the server once more in the background, since only the finished text was kept.
