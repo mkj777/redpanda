@@ -12,6 +12,7 @@ use crate::service::{
     AccountView, AddedAccount, App, AppSettings, FlagKind, FolderList, NewAccountInput, OAuthStatus,
 };
 use crate::store::list::Place;
+use crate::undo::Undone;
 
 type AppState<'a> = State<'a, Arc<App>>;
 
@@ -173,7 +174,7 @@ pub async fn set_flags(
     flag: FlagKind,
     value: bool,
     view: Option<View>,
-) -> Result<()> {
+) -> Result<Option<u32>> {
     let app = state.inner().clone();
     blocking(move || app.set_flags(&ids, flag, value, view.as_ref())).await
 }
@@ -184,27 +185,34 @@ pub async fn move_messages(
     ids: Vec<i64>,
     target_folder_id: i64,
     threads: bool,
-) -> Result<()> {
+) -> Result<Option<u32>> {
     let app = state.inner().clone();
     blocking(move || app.move_messages(&ids, target_folder_id, threads)).await
 }
 
 #[tauri::command]
-pub async fn delete_messages(state: AppState<'_>, ids: Vec<i64>, threads: bool) -> Result<()> {
+pub async fn delete_messages(state: AppState<'_>, ids: Vec<i64>, threads: bool) -> Result<Option<u32>> {
     let app = state.inner().clone();
     blocking(move || app.delete_messages(&ids, threads)).await
 }
 
 #[tauri::command]
-pub async fn archive_messages(state: AppState<'_>, ids: Vec<i64>, threads: bool) -> Result<()> {
+pub async fn archive_messages(state: AppState<'_>, ids: Vec<i64>, threads: bool) -> Result<Option<u32>> {
     let app = state.inner().clone();
     blocking(move || app.archive_messages(&ids, threads)).await
 }
 
 #[tauri::command]
-pub async fn mark_junk(state: AppState<'_>, ids: Vec<i64>, junk: bool, threads: bool) -> Result<()> {
+pub async fn mark_junk(state: AppState<'_>, ids: Vec<i64>, junk: bool, threads: bool) -> Result<Option<u32>> {
     let app = state.inner().clone();
     blocking(move || app.mark_junk(&ids, junk, threads)).await
+}
+
+/// Takes back what `set_flags`, `move_messages` and the like did.
+#[tauri::command]
+pub async fn undo(state: AppState<'_>, action: u32) -> Result<Undone> {
+    let app = state.inner().clone();
+    blocking(move || app.undo(action)).await
 }
 
 #[tauri::command]

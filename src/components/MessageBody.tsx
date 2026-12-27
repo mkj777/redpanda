@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { openExternal } from "@/lib/ipc";
 import { composeTo } from "@/lib/actions";
+import { isUndoKey } from "@/lib/undo";
 import { cn, linkify } from "@/lib/format";
 import { eachMediaRule, fitColors, hasDarkVersion, isPlainHtml, lightQuery, luminance, parseColor } from "@/lib/mailColors";
 import type { Look } from "@/stores/settings";
@@ -202,6 +203,10 @@ export function HtmlBody({
         e.preventDefault();
         const href = a.getAttribute("href");
         if (href) handleLink(href);
+      });
+      // Keys pressed after a click into the mail stay in its frame.
+      d.addEventListener("keydown", (e) => {
+        if (isUndoKey(e)) window.dispatchEvent(new KeyboardEvent("keydown", e));
       });
       return true;
     };

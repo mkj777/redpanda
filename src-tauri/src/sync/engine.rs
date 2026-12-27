@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 use async_imap::types::{Fetch, Flag};
 
 use super::folders;
-use super::imap_conn::{self, collect, uid_set, Caps, Session};
+use super::imap_conn::{self, collect, uid_set, Caps, Moved, Session};
+use super::moves::Returning;
 use super::text::FillIn;
 use super::Job;
 use crate::core::Core;
@@ -57,7 +58,8 @@ const HEADER_QUERY: &str = concat!(
 /// Without the start of the text, which the preview is made from. For older mail loaded in the
 /// background, whose text follows shortly and brings the preview along, and for servers whose
 /// partial FETCH responses do not parse (GreenMail, some appliances).
-const HEADER_QUERY_NO_PREVIEW: &str = concat!("(UID FLAGS INTERNALDATE RFC822.SIZE ", header_fields!(), ")");
+pub(super) const HEADER_QUERY_NO_PREVIEW: &str =
+    concat!("(UID FLAGS INTERNALDATE RFC822.SIZE ", header_fields!(), ")");
 
 /// The user's actions on the interactive connection of one account.
 #[derive(Default)]
@@ -74,8 +76,10 @@ pub struct Actions {
     removed: Mutex<HashSet<(i64, u32)>>,
     /// Folders where a failed move or deletion could not be taken back. The server still has the
     /// messages but its numbers do not show that they are missing here, so the next sync compares
-    /// these folders message by message.
+    /// these folders message by message. Also those a move was undone between.
     unrestored: Mutex<HashSet<i64>>,
+    /// Messages the user moved and then took back.
+    pub returning: Returning,
 }
 
 impl Actions {
@@ -121,7 +125,10 @@ impl Actions {
 }
 
 fn changes_flags(job: &Job) -> bool {
-    matches!(job, Job::SetFlag { .. } | Job::Move { .. } | Job::Expunge { .. })
+    matches!(
+        job,
+        Job::SetFlag { .. } | Job::Move { .. } | Job::BringBack { .. } | Job::Expunge { .. }
+    )
 }
 
 #[derive(Default)]
@@ -249,7 +256,12 @@ impl Conn {
         }
     }
 
-    async fn fetch_headers_once(&mut self, set: &str, by_uid: bool, query: &str) -> Result<Vec<Fetch>> {
+    pub(super) async fn fetch_headers_once(
+        &mut self,
+        set: &str,
+        by_uid: bool,
+        query: &str,
+    ) -> Result<Vec<Fetch>> {
         let session = self
             .session
             .as_mut()
@@ -267,7 +279,7 @@ impl Conn {
         }
     }
 
-    async fn select(&mut self, path: &str) -> Result<async_imap::types::Mailbox> {
+    pub(super) async fn select(&mut self, path: &str) -> Result<async_imap::types::Mailbox> {
         self.session().await?;
         let condstore = self.caps.condstore;
         let session = self.session.as_mut().expect("connected");
@@ -411,6 +423,7 @@ async fn sync_folder_with(conn: &mut Conn, folder: &FolderRow, compare: bool) ->
         core.db.with(|c| queries::reset_folder(c, folder.id))?;
         // The UIDs are given out anew.
         conn.actions.removed().retain(|(id, _)| *id != folder.id);
+        conn.actions.returning.forget(folder.id);
         known_max = None;
         changed = true;
     }
@@ -420,12 +433,13 @@ async fn sync_folder_with(conn: &mut Conn, folder: &FolderRow, compare: bool) ->
     let mut unseen: Option<HashSet<u32>> = None;
     if mb.exists == 0 {
         unseen = Some(HashSet::new());
-        let n = core.db.with(|c| {
-            queries::set_window_start(c, folder.id, None)?;
-            c.execute("DELETE FROM messages WHERE folder_id = ?1", [folder.id])
-                .map_err(AppError::from)
-        })?;
-        changed |= n > 0;
+        core.db.with(|c| queries::set_window_start(c, folder.id, None))?;
+        let mut stored = core
+            .db
+            .read(|c| queries::uids_in_range(c, folder.id, 0, u32::MAX))?;
+        // One that came back since the folder was selected is newer than the answer.
+        stored.retain(|u| mb.uid_next.is_none_or(|next| *u < next));
+        changed |= drop_missing(conn, folder.id, stored)?;
     } else if let Some(max) = known_max {
         // New messages. They are announced at once, the rest of the sync takes a few more round
         // trips.
@@ -468,7 +482,10 @@ async fn sync_folder_with(conn: &mut Conn, folder: &FolderRow, compare: bool) ->
         }
 
         // As many messages as after the last sync, plus those that arrived since: none is gone.
-        let none_gone = !reset && mb.uid_next.is_some() && mb.exists as i64 == folder.total + arrived;
+        let none_gone = !reset
+            && mb.uid_next.is_some()
+            && folder.uidnext.is_some()
+            && mb.exists as i64 == folder.total + arrived;
         let unrestored = conn.actions.unrestored().contains(&folder.id);
         if compare || unrestored || !none_gone {
             let session = conn.session.as_mut().expect("selected");
@@ -477,11 +494,13 @@ async fn sync_folder_with(conn: &mut Conn, folder: &FolderRow, compare: bool) ->
                 .db
                 .read(|c| queries::uids_in_range(c, folder.id, oldest, max))?;
             let local: HashSet<u32> = local.into_iter().collect();
-            let gone: Vec<u32> = local.iter().copied().filter(|u| !present.contains(u)).collect();
-            if !gone.is_empty() {
-                core.db.with(|c| queries::delete_by_uids(c, folder.id, &gone))?;
-                changed = true;
-            }
+            // One that came back while the folder was read may be newer than the answer.
+            let gone = local
+                .iter()
+                .copied()
+                .filter(|u| !present.contains(u) && mb.uid_next.is_none_or(|next| *u < next))
+                .collect();
+            changed |= drop_missing(conn, folder.id, gone)?;
             // Messages inside the window that are missing here, dropped by mistake before. A
             // message the user just moved or deleted is missing too until the action reaches the
             // server, so this only runs when no action was queued while the folder was read.
@@ -624,13 +643,22 @@ async fn sync_old_unread(conn: &mut Conn, folder: &FolderRow, unseen: &HashSet<u
         let fetches = collect(session.uid_fetch(uid_set(&check), "(UID FLAGS)").await?).await?;
         changed |= apply_flags(&core, &conn.actions, flags, folder, &fetches)?.unwrap_or(false);
         let present: HashSet<u32> = fetches.iter().filter_map(|f| f.uid).collect();
-        let gone: Vec<u32> = check.into_iter().filter(|u| !present.contains(u)).collect();
-        if !gone.is_empty() {
-            core.db.with(|c| queries::delete_by_uids(c, folder.id, &gone))?;
-            changed = true;
-        }
+        let gone = check.into_iter().filter(|u| !present.contains(u)).collect();
+        changed |= drop_missing(conn, folder.id, gone)?;
     }
     Ok(changed)
+}
+
+/// Drops messages the server no longer has, except those the user took back that are still on
+/// their way there. Returns whether any was dropped.
+fn drop_missing(conn: &Conn, folder_id: i64, mut uids: Vec<u32>) -> Result<bool> {
+    if uids.is_empty() {
+        return Ok(false);
+    }
+    conn.core.db.with(|c| {
+        uids.retain(|uid| !conn.actions.returning.is_expected(folder_id, *uid));
+        Ok(queries::delete_by_uids(c, folder_id, &uids)? > 0)
+    })
 }
 
 /// Fetches and stores the headers of the newest `cap` of `uids`. Returns `true` if any was new.
@@ -717,7 +745,9 @@ async fn store_fetches(
                 for m in &messages {
                     // Asked under the lock: what is removed after this is removed from the
                     // database as well.
-                    if actions.removed().contains(&(folder.id, m.uid)) {
+                    if actions.removed().contains(&(folder.id, m.uid))
+                        || actions.returning.is_stored(folder.id, m.message_id.as_deref())
+                    {
                         continue;
                     }
                     if queries::upsert_message(&tx, m, is_sent)? {
@@ -739,7 +769,7 @@ async fn store_fetches(
     .map_err(|e| AppError::Other(e.to_string()))?
 }
 
-fn new_message(account_id: &str, folder_id: i64, f: &Fetch) -> Option<NewMessage> {
+pub(super) fn new_message(account_id: &str, folder_id: i64, f: &Fetch) -> Option<NewMessage> {
     let uid = f.uid?;
     let h = parse_header(f.header().unwrap_or_default(), f.text());
     let (seen, flagged, answered) = flags_of(f);
@@ -1186,11 +1216,8 @@ async fn sync_stored(conn: &mut Conn, folder: &FolderRow) -> Result<bool> {
         let fetches = collect(session.uid_fetch(uid_set(chunk), "(UID FLAGS)").await?).await?;
         changed |= apply_flags(&core, &conn.actions, flags, folder, &fetches)?.unwrap_or(false);
         let present: HashSet<u32> = session.uid_search(format!("UID {}", uid_set(chunk))).await?;
-        let gone: Vec<u32> = chunk.iter().copied().filter(|u| !present.contains(u)).collect();
-        if !gone.is_empty() {
-            core.db.with(|c| queries::delete_by_uids(c, folder.id, &gone))?;
-            changed = true;
-        }
+        let gone = chunk.iter().copied().filter(|u| !present.contains(u)).collect();
+        changed |= drop_missing(conn, folder.id, gone)?;
     }
     Ok(changed)
 }
@@ -1200,6 +1227,7 @@ pub async fn refetch_uids(conn: &mut Conn, folder_id: i64, uids: &[u32]) -> Resu
     let core = conn.core.clone();
     let account = conn.account()?;
     let folder = core.db.read(|c| queries::get_folder(c, folder_id))?;
+    let uids = &current(conn, folder_id, uids);
     conn.ensure_selected(&folder.path, uids).await?;
     let fetches = conn.fetch_headers(uid_set(uids), true).await?;
     store_fetches(&core, &conn.actions, &account, &folder, fetches, None).await?;
@@ -1287,8 +1315,17 @@ pub async fn fetch_body(conn: &mut Conn, message_id: i64) -> Result<()> {
 // ---------------------------------------------------------------------------------------------
 // Actions
 
+/// The UIDs messages have now. An action may have been queued while they were on their way back.
+pub(super) fn current(conn: &Conn, folder_id: i64, uids: &[u32]) -> Vec<u32> {
+    let returning = &conn.actions.returning;
+    uids.iter()
+        .map(|uid| returning.current(folder_id, *uid))
+        .collect()
+}
+
 pub async fn store_flag(conn: &mut Conn, folder_id: i64, uids: &[u32], flag: &str, add: bool) -> Result<()> {
     let folder = conn.core.db.read(|c| queries::get_folder(c, folder_id))?;
+    let uids = &current(conn, folder_id, uids);
     let session = conn.ensure_selected(&folder.path, uids).await?;
     let op = if add { "+FLAGS.SILENT" } else { "-FLAGS.SILENT" };
     collect(session.uid_store(uid_set(uids), format!("{op} ({flag})")).await?).await?;
@@ -1296,23 +1333,48 @@ pub async fn store_flag(conn: &mut Conn, folder_id: i64, uids: &[u32], flag: &st
     Ok(())
 }
 
-pub async fn move_uids(conn: &mut Conn, folder_id: i64, uids: &[u32], target_path: &str) -> Result<()> {
+/// Moves messages and returns the UIDs they got, by those in `uids`.
+pub async fn move_uids(conn: &mut Conn, folder_id: i64, uids: &[u32], target_path: &str) -> Result<Moved> {
     let folder = conn.core.db.read(|c| queries::get_folder(c, folder_id))?;
-    let caps = {
-        conn.session().await?;
-        conn.caps()
-    };
-    let session = conn.ensure_selected(&folder.path, uids).await?;
-    let set = uid_set(uids);
-    if caps.move_ {
-        session.uid_mv(&set, target_path).await?;
-    } else {
-        session.uid_copy(&set, target_path).await?;
+    let now = current(conn, folder_id, uids);
+    conn.ensure_selected(&folder.path, &now).await?;
+    let mut moved = transfer(conn, &now, target_path, false).await?;
+    moved.uids = uids
+        .iter()
+        .zip(&now)
+        .filter_map(|(uid, now)| Some((*uid, *moved.uids.get(now)?)))
+        .collect();
+    Ok(moved)
+}
+
+/// Moves messages out of the selected folder, or with `keep` copies them.
+pub(super) async fn transfer(conn: &mut Conn, uids: &[u32], target_path: &str, keep: bool) -> Result<Moved> {
+    conn.session().await?;
+    let caps = conn.caps();
+    let session = conn.session.as_mut().expect("connected");
+    let copy = keep || !caps.move_;
+    let moved = imap_conn::transfer(session, uids, target_path, copy).await?;
+    if copy && !keep {
+        let set = uid_set(uids);
         collect(session.uid_store(&set, "+FLAGS.SILENT (\\Deleted)").await?).await?;
         expunge(session, &set, caps).await?;
     }
     imap_conn::drain_unsolicited(session);
-    Ok(())
+    Ok(moved)
+}
+
+/// Takes messages out of the database that are about to leave the folder.
+pub(super) fn forget_uids(conn: &Conn, folder: &FolderRow, uids: &[u32]) -> Result<()> {
+    conn.actions.removing(folder.id, uids.iter().copied());
+    conn.core.db.with(|c| {
+        let refs = queries::refs_by_uid(c, folder.id, uids)?;
+        let tx = c.transaction()?;
+        queries::delete_messages(&tx, &refs.iter().map(|m| m.id).collect::<Vec<_>>())?;
+        let unread = refs.iter().filter(|m| !m.seen).count() as i64;
+        queries::adjust_unread(&tx, folder.id, -unread)?;
+        tx.commit()?;
+        Ok(())
+    })
 }
 
 /// Permanently deletes messages (used inside Trash).
@@ -1322,6 +1384,7 @@ pub async fn expunge_uids(conn: &mut Conn, folder_id: i64, uids: &[u32]) -> Resu
         conn.session().await?;
         conn.caps()
     };
+    let uids = &current(conn, folder_id, uids);
     let session = conn.ensure_selected(&folder.path, uids).await?;
     let set = uid_set(uids);
     collect(session.uid_store(&set, "+FLAGS.SILENT (\\Deleted)").await?).await?;

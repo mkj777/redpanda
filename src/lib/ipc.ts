@@ -289,13 +289,16 @@ export const api = {
   /** With `view`, each message stands for a conversation row there, and the flag also goes to the
    * other mails of the conversation that the view covers. */
   setFlags: (ids: number[], flag: FlagKind, value: boolean, view: ListView | null) =>
-    call<void>("set_flags", { ids, flag, value, view }),
+    call<number | null>("set_flags", { ids, flag, value, view }),
   moveMessages: (ids: number[], targetFolderId: number, threads: boolean) =>
-    call<void>("move_messages", { ids, targetFolderId, threads }),
-  deleteMessages: (ids: number[], threads: boolean) => call<void>("delete_messages", { ids, threads }),
-  archiveMessages: (ids: number[], threads: boolean) => call<void>("archive_messages", { ids, threads }),
+    call<number | null>("move_messages", { ids, targetFolderId, threads }),
+  deleteMessages: (ids: number[], threads: boolean) => call<number | null>("delete_messages", { ids, threads }),
+  archiveMessages: (ids: number[], threads: boolean) => call<number | null>("archive_messages", { ids, threads }),
   /** Moves to the spam folder, or with `junk` false back to the inbox. */
-  markJunk: (ids: number[], junk: boolean, threads: boolean) => call<void>("mark_junk", { ids, junk, threads }),
+  markJunk: (ids: number[], junk: boolean, threads: boolean) => call<number | null>("mark_junk", { ids, junk, threads }),
+  /** Takes back what one of the calls above did, by the number it returned. They return null when
+   * nothing changed that can be taken back. */
+  undo: (action: number) => call<Undone>("undo", { action }),
   createArchiveFolder: (accountId: string) => call<void>("create_archive_folder", { accountId }),
   allowRemoteContent: (sender: string) => call<void>("allow_remote_content", { sender }),
   listSubscriptions: () => call<Subscription[]>("list_subscriptions"),
@@ -430,6 +433,13 @@ export interface SyncStatusEvent {
   accountId: string;
   state: SyncState;
   error: string | null;
+}
+
+export interface Undone {
+  /** Mails that are again as they were. */
+  mails: number;
+  /** The ids of mails that were moved, before and now. */
+  ids: [number, number][];
 }
 
 export interface ActionFailed {

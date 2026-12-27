@@ -20,9 +20,11 @@ use crate::mime;
 use crate::model::*;
 use crate::send::{compose, smtp};
 use crate::store::list::{list_messages_with, Place};
-use crate::store::queries::{self, MessageRef};
+use crate::store::queries::{self, FolderRow, MessageRef, StoredMessage};
 use crate::sync::engine::Hit;
+use crate::sync::moves::Moving;
 use crate::sync::{imap_conn, Job, RawMail, SyncManager};
+use crate::undo;
 use crate::unsubscribe::{self, Method as UnsubscribeMethod};
 
 #[derive(Debug, Clone, Serialize)]
@@ -134,6 +136,7 @@ pub struct App {
     server_hits: Mutex<Vec<(String, Vec<Hit>)>>,
     /// Whether the window groups conversations, so the tray counts the same way.
     threads: AtomicBool,
+    pub(crate) undo_log: Mutex<undo::Log>,
 }
 
 /// How long a search waits for the servers. A slow or offline account must not hold it up.
@@ -162,6 +165,7 @@ impl App {
             oauth_cancel: Mutex::new(None),
             server_hits: Mutex::new(Vec::new()),
             threads: AtomicBool::new(true),
+            undo_log: Mutex::default(),
         }
     }
 
@@ -687,7 +691,16 @@ impl App {
 
     /// Sets or clears a flag. With `view`, each message stands for a conversation row there, and
     /// the flag also goes to the other mails of the conversation that the view covers.
-    pub fn set_flags(&self, ids: &[i64], flag: FlagKind, value: bool, view: Option<&View>) -> Result<()> {
+    ///
+    /// Like everything here that marks or moves mail, it returns the number to take it back with
+    /// ([`App::undo`]), or `None` when nothing changed that can be taken back.
+    pub fn set_flags(
+        &self,
+        ids: &[i64],
+        flag: FlagKind,
+        value: bool,
+        view: Option<&View>,
+    ) -> Result<Option<u32>> {
         let refs = self.core.db.read(|c| match view {
             Some(view) => queries::message_refs(c, &queries::row_messages(c, view, ids)?),
             // A mail that is read is read in every folder it lies in.
@@ -696,6 +709,18 @@ impl App {
             }
             None => queries::message_refs(c, ids),
         })?;
+        let changes = self.flag(refs, flag, value)?;
+        Ok(self.note(changes))
+    }
+
+    /// Sets or clears a flag on exactly these mails.
+    pub(crate) fn flag(
+        &self,
+        refs: Vec<MessageRef>,
+        flag: FlagKind,
+        value: bool,
+    ) -> Result<Vec<undo::Change>> {
+        let mut changes = Vec::new();
         let listed: std::collections::HashSet<i64> = refs.iter().map(|r| r.id).collect();
         for ((account_id, folder_id), msgs) in Self::group(refs) {
             let account = self.core.db.read(|c| queries::get_account(c, &account_id))?;
@@ -709,7 +734,8 @@ impl App {
             if changed.is_empty() {
                 continue;
             }
-            self.core.db.with(|c| {
+            let uids: Vec<u32> = changed.iter().map(|m| m.uid).collect();
+            let uidvalidity = self.core.db.with(|c| {
                 let tx = c.transaction()?;
                 for m in &changed {
                     match flag {
@@ -740,7 +766,7 @@ impl App {
                     &account_id,
                     Job::SetFlag {
                         folder_id,
-                        uids: changed.iter().map(|m| m.uid).collect(),
+                        uids: uids.clone(),
                         flag: match flag {
                             FlagKind::Seen => "\\Seen",
                             FlagKind::Flagged => "\\Flagged",
@@ -748,52 +774,111 @@ impl App {
                         add: value,
                     },
                 );
-                Ok(())
+                Ok(queries::get_folder(c, folder_id)?.uidvalidity)
             })?;
             self.core.mail_changed(&account_id, Some(folder_id));
+            changes.push(undo::Change::Flag {
+                account_id,
+                folder_id,
+                uidvalidity,
+                uids,
+                flag,
+                value,
+            });
         }
-        Ok(())
+        Ok(changes)
     }
 
-    fn remove_locally(&self, account_id: &str, folder_id: i64, msgs: &[MessageRef]) -> Result<()> {
-        let unread = msgs.iter().filter(|m| !m.seen).count() as i64;
-        self.sync
-            .removing(account_id, folder_id, msgs.iter().map(|m| m.uid));
-        self.core.db.with(|c| {
+    /// Takes mails out of the database that leave the folder, and returns them.
+    pub(crate) fn remove_locally(
+        &self,
+        account_id: &str,
+        folder_id: i64,
+        msgs: &[MessageRef],
+    ) -> Result<Vec<StoredMessage>> {
+        let removed = self.core.db.with(|c| {
             let tx = c.transaction()?;
-            queries::delete_messages(&tx, &msgs.iter().map(|m| m.id).collect::<Vec<_>>())?;
+            let mut removed = Vec::with_capacity(msgs.len());
+            for m in msgs {
+                removed.extend(queries::stored_message(&tx, m.id)?);
+            }
+            // Before they are gone, so a sync under way does not bring them back.
+            if let Some(actions) = self.sync.actions(account_id) {
+                // On its way back the row does not say that its text is still to load.
+                for m in &mut removed {
+                    m.text_pending |= actions.returning.awaits_text(folder_id, m.uid);
+                }
+                actions.removing(folder_id, removed.iter().map(|m| m.uid));
+            }
+            queries::delete_messages(&tx, &removed.iter().map(|m| m.id).collect::<Vec<_>>())?;
+            let unread = removed.iter().filter(|m| !m.seen).count() as i64;
             queries::adjust_unread(&tx, folder_id, -unread)?;
             tx.commit()?;
-            Ok(())
+            Ok(removed)
         })?;
         self.core.mail_changed(account_id, Some(folder_id));
-        Ok(())
+        Ok(removed)
     }
 
-    pub fn move_messages(&self, ids: &[i64], target_folder_id: i64, threads: bool) -> Result<()> {
+    /// Moves mails of one folder into another of the same account.
+    fn move_group(
+        &self,
+        account_id: String,
+        folder_id: i64,
+        msgs: &[MessageRef],
+        target: &FolderRow,
+    ) -> Result<Option<undo::Change>> {
+        let uidvalidity = self
+            .core
+            .db
+            .read(|c| queries::get_folder(c, folder_id))?
+            .uidvalidity;
+        let messages = self.remove_locally(&account_id, folder_id, msgs)?;
+        if messages.is_empty() {
+            return Ok(None);
+        }
+        let moving = Arc::new(Moving::default());
+        self.sync.enqueue(
+            &account_id,
+            Job::Move {
+                folder_id,
+                uids: messages.iter().map(|m| m.uid).collect(),
+                target_id: target.id,
+                target_path: target.path.clone(),
+                moving: moving.clone(),
+            },
+        );
+        if !target.hidden {
+            self.sync
+                .enqueue(&account_id, Job::SyncFolder { folder_id: target.id });
+        }
+        Ok(Some(undo::Change::Move {
+            account_id,
+            folder_id,
+            uidvalidity,
+            target_id: target.id,
+            messages,
+            moving,
+        }))
+    }
+
+    pub fn move_messages(&self, ids: &[i64], target_folder_id: i64, threads: bool) -> Result<Option<u32>> {
         let target = self.core.db.read(|c| queries::get_folder(c, target_folder_id))?;
         let refs = self.refs(ids, threads)?;
+        let mut changes = Vec::new();
         for ((account_id, folder_id), msgs) in Self::group(refs) {
             if account_id != target.account_id || folder_id == target.id {
                 continue;
             }
-            self.remove_locally(&account_id, folder_id, &msgs)?;
-            self.sync.enqueue(
-                &account_id,
-                Job::Move {
-                    folder_id,
-                    uids: msgs.iter().map(|m| m.uid).collect(),
-                    target_path: target.path.clone(),
-                },
-            );
-            self.sync
-                .enqueue(&account_id, Job::SyncFolder { folder_id: target.id });
+            changes.extend(self.move_group(account_id, folder_id, &msgs, &target)?);
         }
-        Ok(())
+        Ok(self.note(changes))
     }
 
-    pub fn delete_messages(&self, ids: &[i64], threads: bool) -> Result<()> {
+    /// Moves to the trash. What lies there already is deleted for good, which cannot be taken back.
+    pub fn delete_messages(&self, ids: &[i64], threads: bool) -> Result<Option<u32>> {
         let refs = self.refs(ids, threads)?;
+        let mut changes = Vec::new();
         for ((account_id, folder_id), msgs) in Self::group(refs) {
             let (folder, trash) = self.core.db.with(|c| {
                 Ok((
@@ -801,28 +886,21 @@ impl App {
                     queries::folder_by_role(c, &account_id, "trash")?,
                 ))
             })?;
-            self.remove_locally(&account_id, folder_id, &msgs)?;
-            let uids = msgs.iter().map(|m| m.uid).collect();
             match trash {
                 Some(t) if folder.role != "trash" => {
-                    self.sync.enqueue(
-                        &account_id,
-                        Job::Move {
-                            folder_id,
-                            uids,
-                            target_path: t.path.clone(),
-                        },
-                    );
-                    self.sync
-                        .enqueue(&account_id, Job::SyncFolder { folder_id: t.id });
+                    changes.extend(self.move_group(account_id, folder_id, &msgs, &t)?);
                 }
-                _ => self.sync.enqueue(&account_id, Job::Expunge { folder_id, uids }),
+                _ => {
+                    let removed = self.remove_locally(&account_id, folder_id, &msgs)?;
+                    let uids = removed.iter().map(|m| m.uid).collect();
+                    self.sync.enqueue(&account_id, Job::Expunge { folder_id, uids });
+                }
             }
         }
-        Ok(())
+        Ok(self.note(changes))
     }
 
-    pub fn archive_messages(&self, ids: &[i64], threads: bool) -> Result<()> {
+    pub fn archive_messages(&self, ids: &[i64], threads: bool) -> Result<Option<u32>> {
         self.move_to_role(
             ids,
             threads,
@@ -832,7 +910,7 @@ impl App {
     }
 
     /// Moves messages to their account's spam folder, or with `junk` off back to its inbox.
-    pub fn mark_junk(&self, ids: &[i64], junk: bool, threads: bool) -> Result<()> {
+    pub fn mark_junk(&self, ids: &[i64], junk: bool, threads: bool) -> Result<Option<u32>> {
         let role = if junk { "junk" } else { "inbox" };
         self.move_to_role(
             ids,
@@ -851,7 +929,7 @@ impl App {
         threads: bool,
         role_of: impl Fn(bool) -> &'static str,
         missing: impl Fn() -> AppError,
-    ) -> Result<()> {
+    ) -> Result<Option<u32>> {
         let refs = self.refs(ids, threads)?;
         let groups = Self::group(refs);
         let mut targets = BTreeMap::new();
@@ -865,26 +943,15 @@ impl App {
                 .ok_or_else(&missing)?;
             targets.insert(account_id.clone(), target);
         }
+        let mut changes = Vec::new();
         for ((account_id, folder_id), msgs) in groups {
             let target = &targets[&account_id];
             if target.id == folder_id {
                 continue;
             }
-            self.remove_locally(&account_id, folder_id, &msgs)?;
-            self.sync.enqueue(
-                &account_id,
-                Job::Move {
-                    folder_id,
-                    uids: msgs.iter().map(|m| m.uid).collect(),
-                    target_path: target.path.clone(),
-                },
-            );
-            if !target.hidden {
-                self.sync
-                    .enqueue(&account_id, Job::SyncFolder { folder_id: target.id });
-            }
+            changes.extend(self.move_group(account_id, folder_id, &msgs, target)?);
         }
-        Ok(())
+        Ok(self.note(changes))
     }
 
     pub async fn create_archive_folder(&self, account_id: &str) -> Result<()> {

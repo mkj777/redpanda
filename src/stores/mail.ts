@@ -45,6 +45,10 @@ interface MailState {
   /** The open mail was not clicked: reached with the keys, which may be on their way further down,
    * or selected because the one before it left the list. */
   byKey: boolean;
+  /** The open mail that is not to be marked as read, because undoing opened it. */
+  leaveUnread: number | null;
+  /** The mail an undo moves on from: leaving it does not count as having read it. */
+  leftByUndo: number | null;
   /** Bumped on every refresh, for what is not part of the list itself. */
   revision: number;
 
@@ -54,7 +58,7 @@ interface MailState {
   refreshAll: () => Promise<void>;
   /** Shows a change to rows of the list at once and then has the backend make it. When that fails
    * the rows go back to what is stored, and the error is thrown. */
-  change: (ids: number[], change: RowChange, save: () => Promise<unknown>) => Promise<void>;
+  change: <T>(ids: number[], change: RowChange, save: () => Promise<T>) => Promise<T>;
   setAccountStatus: (accountId: string, state: SyncState, error: string | null) => void;
   setView: (view: View) => void;
   search: (query: string) => void;
@@ -151,6 +155,8 @@ export const useMail = create<MailState>()((set, get) => ({
   subscriptions: [],
   selectedSub: null,
   byKey: false,
+  leaveUnread: null,
+  leftByUndo: null,
   revision: 0,
 
   refreshAccounts: async () => {
@@ -230,8 +236,9 @@ export const useMail = create<MailState>()((set, get) => ({
     else set({ messages: withUnsaved(get().messages) });
     const saved = saving.then(save);
     saving = saved.catch(() => undefined);
+    let result;
     try {
-      await saved;
+      result = await saved;
     } catch (e) {
       unsaved.splice(unsaved.indexOf(entry), 1);
       await get().refreshList();
@@ -240,6 +247,7 @@ export const useMail = create<MailState>()((set, get) => ({
     unsaved.splice(unsaved.indexOf(entry), 1);
     // A list asked for before the change was made may arrive without it.
     if (reading > 0) void get().refreshList();
+    return result;
   },
 
   setAccountStatus: (accountId, state, error) => {
@@ -321,7 +329,7 @@ export const useMail = create<MailState>()((set, get) => ({
     }
   },
 
-  select: (selectedId) => set({ selectedId, byKey: false, picked: [], anchorId: null }),
+  select: (selectedId) => set({ selectedId, byKey: false, leaveUnread: null, picked: [], anchorId: null }),
 
   togglePick: (id) => {
     const { picked, selectedId } = get();
@@ -352,7 +360,7 @@ export const useMail = create<MailState>()((set, get) => ({
     if (!messages.length) return;
     const i = messages.findIndex((m) => m.id === selectedId);
     const next = i < 0 ? 0 : Math.min(messages.length - 1, Math.max(0, i + delta));
-    set({ selectedId: messages[next].id, byKey: true, picked: [], anchorId: null });
+    set({ selectedId: messages[next].id, byKey: true, leaveUnread: null, picked: [], anchorId: null });
   },
 
   dropFromList: (ids) => {

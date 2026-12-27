@@ -58,6 +58,7 @@ One connection writes (`Db::with`), a few more only read (`Db::read`). In WAL mo
 - Each account has four IMAP connections: one for user actions and opening mail, one for the background sync, one that IDLEs, and one for searches on the server, so typing a search never holds up opening a mail.
 - All IMAP connections use TCP keepalive (first probe after 60 s), so one the network dropped silently fails within about 90 seconds and reconnects, instead of an IDLE that stops hearing of new mail.
 - Actions (read, star, move, delete, archive) are applied to the DB first, then sent to the server. Flags a sync read while a mail was being marked or starred are left out, since they may be older than what is stored; the next sync reads them again.
+- Undo (`undo.rs`, `sync/moves.rs`): every action on mail returns a number, and `undo` takes that action back. Flags go back on exactly the mails that changed. A move the server has not heard of is called off; otherwise the mail is listed in its old folder at once and `Job::BringBack` moves it there on the server, by the UID the server reported (COPYUID) or, without UIDPLUS, by looking for it among the newest of the folder. Until the mail has its new UID, `Returning` keeps a sync from dropping it or storing it twice, and later actions are led from the old UID to the new one. Mail deleted from the trash cannot be brought back and is not offered. The numbers live in memory, so nothing can be undone after a restart.
 - A conversation row stands for the mails of the conversation that its view covers: those of one folder in a folder, across folders in Starred and Unread. Marking a row as read or unread and removing its star apply to exactly those (`row_messages`); a new star goes on the row's newest mail only. Archive, move, spam and delete stay in the folder of the row's newest mail.
 - Folders synced before the unsubscribe column existed read the list headers of their stored messages once (`HEADER.FIELDS`).
 
@@ -88,6 +89,7 @@ The window has no native frame (`decorations: false`); the page draws the title 
 
 - `lib/ipc.ts`: typed wrappers around `invoke` and `listen`.
 - `stores/`: Zustand stores for accounts, folders, messages and UI state. Marking, starring, moving and deleting show at once (`change` in `mail.ts`); the backend then makes the changes in the same order, and a failed one goes back.
+- `lib/undo.ts`: the order of the user's actions and what was open and selected, for Ctrl+Z and the button in the toasts.
 - `lib/refresh.ts`: refreshes the lists after `mail:changed`, at once for the first change and then at most every 250 ms while they keep coming. Only changes that can show in the open list reload it, and nothing is reloaded while the window is hidden (`ui:visible`).
 - `components/`: TitleBar with the download list (Downloads), Sidebar, MessageList (virtualized) with its right-click menu (MessageMenu), ReadingPane, Subscriptions (newsletter senders), Unsubscribe (confirmation dialog), Composer, AccountWizard, Settings.
 - `i18n/`: `en.json` and `de.json` with identical keys.

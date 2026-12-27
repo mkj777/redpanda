@@ -2,12 +2,12 @@
 //! knows the commands redpanda sends, answers each after a set delay like a server on the
 //! internet, and counts what goes over the wire.
 //!
-//! Even accounts speak CONDSTORE and LIST-STATUS like Gmail or Dovecot, odd ones do not, like
-//! several large providers.
+//! Even accounts speak CONDSTORE, LIST-STATUS and UIDPLUS like Gmail or Dovecot, odd ones do not,
+//! like several large providers.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -28,6 +28,8 @@ pub struct Server {
     /// Open connections per account now, and the most there were at once.
     open: Vec<AtomicUsize>,
     most_open: AtomicUsize,
+    /// Hangs up on everyone who asks for something.
+    pub offline: AtomicBool,
 }
 
 impl Server {
@@ -43,6 +45,7 @@ impl Server {
             commands: Mutex::new(BTreeMap::new()),
             open: (0..accounts).map(|_| AtomicUsize::new(0)).collect(),
             most_open: AtomicUsize::new(0),
+            offline: AtomicBool::new(false),
         })
     }
 
@@ -166,6 +169,9 @@ impl Server {
             let name = command_name(&rest);
             *self.commands.lock().unwrap().entry(name.clone()).or_default() += 1;
             tokio::time::sleep_until((arrived + self.rtt).into()).await;
+            if self.offline.load(Ordering::Relaxed) {
+                break Ok(());
+            }
             if name == "IDLE" {
                 if let Err(e) = self.idle(&mut s, &mut write, &mut lines, &tag).await {
                     break Err(e);
@@ -259,11 +265,11 @@ impl Server {
         }
         if name == "CAPABILITY" {
             let more = match s.account {
-                Some(a) if a % 2 == 0 => " CONDSTORE LIST-EXTENDED LIST-STATUS",
+                Some(a) if a % 2 == 0 => " UIDPLUS CONDSTORE LIST-EXTENDED LIST-STATUS",
                 _ => "",
             };
             return ok(format!(
-                "* CAPABILITY IMAP4rev1 IDLE MOVE UIDPLUS LITERAL+ SPECIAL-USE{more}\r\n"
+                "* CAPABILITY IMAP4rev1 IDLE MOVE LITERAL+ SPECIAL-USE{more}\r\n"
             ));
         }
         if name == "LOGOUT" {
@@ -432,6 +438,19 @@ impl Server {
                         };
                         let f = &mut account.folders[t];
                         f.modseq += 1;
+                        let first = f.uidnext;
+                        // Only a server with UIDPLUS says where the mails went.
+                        let copied = if condstore && !mails.is_empty() {
+                            let from: Vec<String> = mails.iter().map(|m| m.uid.to_string()).collect();
+                            format!(
+                                "* OK [COPYUID {} {} {first}:{}] moved\r\n",
+                                f.uidvalidity,
+                                from.join(","),
+                                first + mails.len() as u32 - 1
+                            )
+                        } else {
+                            String::new()
+                        };
                         for mut m in mails {
                             m.uid = f.uidnext;
                             m.modseq = f.modseq;
@@ -440,7 +459,7 @@ impl Server {
                         }
                         drop(account);
                         let _ = self.news[a].send(());
-                        ok(out)
+                        ok(copied + &out)
                     }
                     _ => format!("{tag} BAD unknown command\r\n"),
                 }
@@ -540,6 +559,12 @@ fn search(account: usize, f: &Folder, criteria: &str) -> Vec<usize> {
                 rest = rest[(text.len() + 2).min(rest.len())..].trim_start();
                 // Only subjects: reading every mail would measure this server, not redpanda.
                 keep(&|m| mailbox::subject(account, m).to_lowercase().contains(&text));
+            }
+            "HEADER" => {
+                let (_, value) = rest.split_once(' ').unwrap_or_default();
+                let id = format!("Message-ID: <{}>", quoted(value));
+                rest = value[(quoted(value).len() + 2).min(value.len())..].trim_start();
+                keep(&|m| mailbox::header(account, false, m).contains(&id));
             }
             _ => return Vec::new(),
         }

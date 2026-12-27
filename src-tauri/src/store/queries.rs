@@ -3,6 +3,7 @@
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
+use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
 
 use super::now;
@@ -691,6 +692,160 @@ pub fn delete_messages(c: &Connection, ids: &[i64]) -> Result<()> {
         execute(c, "DELETE FROM messages WHERE id = ?1", [id])?;
     }
     Ok(())
+}
+
+/// Makes the next sync compare the folder with the server message by message.
+pub fn recheck_folder(c: &Connection, id: i64) -> Result<()> {
+    execute(c, "UPDATE folders SET uidnext = NULL WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+/// A message taken out of the database, with what search knows of it. Its stored source is not
+/// kept, it can be large and is on the server.
+#[derive(Debug, Clone)]
+pub struct StoredMessage {
+    pub id: i64,
+    pub uid: u32,
+    pub message_id: Option<String>,
+    pub subject: String,
+    pub date: i64,
+    pub seen: bool,
+    pub text_pending: bool,
+    row: Vec<(String, Value)>,
+    index: Vec<(String, Value)>,
+}
+
+fn whole_row(c: &Connection, sql: &str, id: i64) -> Result<Option<Vec<(String, Value)>>> {
+    let mut stmt = c.prepare_cached(sql)?;
+    let columns: Vec<String> = stmt.column_names().into_iter().map(String::from).collect();
+    let values = stmt
+        .query_row([id], |r| {
+            (0..columns.len())
+                .map(|i| r.get(i))
+                .collect::<rusqlite::Result<Vec<Value>>>()
+        })
+        .optional()?;
+    Ok(values.map(|v| columns.into_iter().zip(v).collect()))
+}
+
+pub fn stored_message(c: &Connection, id: i64) -> Result<Option<StoredMessage>> {
+    let Some(row) = whole_row(c, "SELECT * FROM messages WHERE id = ?1", id)? else {
+        return Ok(None);
+    };
+    let index = whole_row(c, "SELECT * FROM messages_fts WHERE rowid = ?1", id)?.unwrap_or_default();
+    let (uid, message_id, subject, date, seen, text_state) = query_row(
+        c,
+        "SELECT uid, message_id, subject, date, seen, text_state FROM messages WHERE id = ?1",
+        [id],
+        |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get::<_, i64>(5)?,
+            ))
+        },
+    )?;
+    Ok(Some(StoredMessage {
+        id,
+        uid,
+        message_id,
+        subject,
+        date,
+        seen,
+        text_pending: text_state == 0,
+        row,
+        index,
+    }))
+}
+
+/// Stores a message again as it was, under `uid`. It keeps its id unless another message got that
+/// one meanwhile. While its UID is `provisional` its text is not loaded, see [`renumber`]. Returns
+/// the id, and whether the message was missing.
+pub fn put_back(c: &Connection, m: &StoredMessage, uid: u32, provisional: bool) -> Result<(i64, bool)> {
+    let folder_id = m.row.iter().find(|(name, _)| name == "folder_id").map(|(_, v)| v);
+    let there = query_row(
+        c,
+        "SELECT id FROM messages WHERE folder_id = ?1 AND uid = ?2",
+        params![folder_id, uid],
+        |r| r.get(0),
+    )
+    .optional()?;
+    if let Some(id) = there {
+        return Ok((id, false));
+    }
+    let taken = query_row(c, "SELECT 1 FROM messages WHERE id = ?1", [m.id], |_| Ok(()))
+        .optional()?
+        .is_some();
+    let row = m.row.iter().map(|(name, value)| {
+        let value = match name.as_str() {
+            "id" if taken => Value::Null,
+            "uid" => Value::from(i64::from(uid)),
+            // Not over the 1 of a mail that was opened meanwhile.
+            "text_state" if m.text_pending && *value != Value::from(1) => {
+                Value::from(if provisional { 2 } else { 0 })
+            }
+            _ => value.clone(),
+        };
+        (name.as_str(), value)
+    });
+    insert_row(c, "messages", row.collect())?;
+    let id = c.last_insert_rowid();
+    let mut index: Vec<(&str, Value)> = m.index.iter().map(|(n, v)| (n.as_str(), v.clone())).collect();
+    index.push(("rowid", id.into()));
+    insert_row(c, "messages_fts", index)?;
+    Ok((id, true))
+}
+
+fn insert_row(c: &Connection, table: &str, row: Vec<(&str, Value)>) -> Result<()> {
+    let (names, values): (Vec<&str>, Vec<Value>) = row.into_iter().unzip();
+    let marks = vec!["?"; names.len()].join(", ");
+    execute(
+        c,
+        &format!("INSERT INTO {table} ({}) VALUES ({marks})", names.join(", ")),
+        params_from_iter(values),
+    )?;
+    Ok(())
+}
+
+/// Gives a stored message the UID it has now, in place of a copy a sync may have stored under that
+/// one. `false` when the message is not there.
+pub fn renumber(c: &Connection, folder_id: i64, uid: u32, new: u32, text_pending: bool) -> Result<bool> {
+    let there = query_row(
+        c,
+        "SELECT 1 FROM messages WHERE folder_id = ?1 AND uid = ?2",
+        params![folder_id, uid],
+        |_| Ok(()),
+    )
+    .optional()?;
+    if there.is_none() {
+        return Ok(false);
+    }
+    if uid != new {
+        delete_by_uids(c, folder_id, &[new])?;
+    }
+    execute(
+        c,
+        "UPDATE messages SET uid = ?3, text_state = iif(?4 AND text_state = 2, 0, text_state) \
+         WHERE folder_id = ?1 AND uid = ?2",
+        params![folder_id, uid, new, text_pending],
+    )?;
+    Ok(true)
+}
+
+/// The messages stored under these UIDs, in no order.
+pub fn refs_by_uid(c: &Connection, folder_id: i64, uids: &[u32]) -> Result<Vec<MessageRef>> {
+    let mut stmt = c.prepare_cached("SELECT id FROM messages WHERE folder_id = ?1 AND uid = ?2")?;
+    let mut ids = Vec::with_capacity(uids.len());
+    for uid in uids {
+        ids.extend(
+            stmt.query_row(params![folder_id, uid], |r| r.get::<_, i64>(0))
+                .optional()?,
+        );
+    }
+    message_refs(c, &ids)
 }
 
 /// Minimal reference to a message for actions.

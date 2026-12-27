@@ -10,6 +10,7 @@
 pub mod engine;
 pub mod folders;
 pub mod imap_conn;
+pub mod moves;
 pub mod text;
 
 use std::collections::HashMap;
@@ -25,6 +26,7 @@ use crate::error::{AppError, Result};
 use crate::model::{SyncState, SyncStatus};
 use crate::store::queries;
 use engine::{Actions, Conn, Hit};
+use moves::{ComingBack, Moving};
 use text::FillIn;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(5 * 60);
@@ -56,7 +58,16 @@ pub enum Job {
     Move {
         folder_id: i64,
         uids: Vec<u32>,
+        target_id: i64,
         target_path: String,
+        moving: Arc<Moving>,
+    },
+    /// Takes a move to `target_id` back.
+    BringBack {
+        folder_id: i64,
+        target_id: i64,
+        mails: Vec<ComingBack>,
+        moving: Arc<Moving>,
     },
     Expunge {
         folder_id: i64,
@@ -277,12 +288,9 @@ impl SyncManager {
             .map_err(|_| AppError::Other("sync worker stopped".into()))?
     }
 
-    /// To be called before messages that a job will move or delete are removed from the database, so
-    /// that a sync under way does not bring them back.
-    pub fn removing(&self, account_id: &str, folder_id: i64, uids: impl Iterator<Item = u32>) {
-        if let Some((_, actions)) = self.jobs_tx(account_id) {
-            actions.removing(folder_id, uids);
-        }
+    /// What the user is doing to the mail of an account.
+    pub fn actions(&self, account_id: &str) -> Option<Arc<Actions>> {
+        self.jobs_tx(account_id).map(|(_, actions)| actions)
     }
 
     /// A handle for queueing jobs from a spawned task.
@@ -346,10 +354,39 @@ async fn run_job(conn: &mut Conn, job: &Job) -> Result<bool> {
         Job::Move {
             folder_id,
             uids,
+            target_id,
             target_path,
-        } => engine::move_uids(conn, *folder_id, uids, target_path)
-            .await
-            .map(|_| true),
+            moving,
+        } => {
+            if !moving.start() {
+                return Ok(false);
+            }
+            let moved = engine::move_uids(conn, *folder_id, uids, target_path).await?;
+            let there: Vec<u32> = moved.uids.values().copied().collect();
+            // Gmail's All Mail keeps the mail under this UID when it comes back, see `bring_back`.
+            let leaves = || {
+                let target = conn.core.db.read(|c| queries::get_folder(c, *target_id));
+                target.is_ok_and(|f| f.role != "all")
+            };
+            if moving.done(moved) && leaves() {
+                // On their way back already, no need to list them there in between.
+                conn.actions.removing(*target_id, there.into_iter());
+            }
+            Ok(true)
+        }
+        Job::BringBack {
+            folder_id,
+            target_id,
+            mails,
+            moving,
+        } => {
+            let gone = moves::bring_back(conn, *folder_id, *target_id, mails, moving).await?;
+            if gone > 0 {
+                let e = AppError::NotFound(format!("{gone} messages to bring back"));
+                conn.core.action_failed(&conn.account_id, &e);
+            }
+            Ok(true)
+        }
         Job::Expunge { folder_id, uids } => engine::expunge_uids(conn, *folder_id, uids).await.map(|_| true),
         Job::LoadOlder { folder_id } => engine::load_older(conn, *folder_id, engine::OLDER_BATCH, true).await,
         Job::SyncFolder { folder_id } => engine::sync_folder_by_id(conn, *folder_id).await,
@@ -379,7 +416,15 @@ async fn interactive_worker(
             conn.reset();
             res = run_job(&mut conn, &job).await;
         }
-        let mut undo_flags = None;
+        // Folders to look at once the job no longer counts as pending: a sync leaves flags alone
+        // while a change to them is.
+        let mut look_at = Vec::new();
+        if let Job::BringBack {
+            folder_id, target_id, ..
+        } = &job
+        {
+            look_at.extend([*folder_id, *target_id]);
+        }
         if let Err(e) = &res {
             tracing::warn!(account = %account_id, ?job, "job failed: {e}");
             if e.is_auth_error() {
@@ -390,20 +435,32 @@ async fn interactive_worker(
                 // Undo the optimistic local change.
                 match &job {
                     Job::Move { folder_id, uids, .. } | Job::Expunge { folder_id, uids } => {
-                        conn.actions.restored(*folder_id, uids);
+                        conn.actions
+                            .restored(*folder_id, &engine::current(&conn, *folder_id, uids));
                         if engine::refetch_uids(&mut conn, *folder_id, uids).await.is_err() {
                             conn.actions.not_restored(*folder_id);
                         }
                     }
-                    Job::SetFlag { folder_id, .. } => undo_flags = Some(*folder_id),
+                    Job::SetFlag { folder_id, .. } => look_at.push(*folder_id),
+                    Job::BringBack {
+                        folder_id,
+                        target_id,
+                        mails,
+                        moving,
+                    } => {
+                        let _ = moves::give_up(&conn, *folder_id, *target_id, mails, moving);
+                    }
                     _ => {}
                 }
             }
         }
         conn.actions.done(&job);
-        // Only now: a sync leaves flags alone while a change to them is pending.
-        if let Some(folder_id) = undo_flags {
-            let _ = bg.send(BgCmd::SyncFolder(folder_id));
+        for folder_id in look_at {
+            // Hidden folders only hold what a search found, a sync would load all of them.
+            let folder = core.db.read(|c| queries::get_folder(c, folder_id));
+            if folder.is_ok_and(|f| !f.hidden) {
+                let _ = bg.send(BgCmd::SyncFolder(folder_id));
+            }
         }
         if let Some(reply) = reply {
             let _ = reply.send(res);

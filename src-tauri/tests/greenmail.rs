@@ -1070,3 +1070,141 @@ async fn text_search_without_opening() {
 
     app.remove_account(&account.id).unwrap();
 }
+
+/// Undo moves mail back on a real server, whenever it is asked for: before the server knows of the
+/// move, while it is under way, and after the mail has arrived in the other folder.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a GreenMail container"]
+async fn undo_brings_moved_mail_back() {
+    let user = format!("u{}@example.com", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    {
+        let mut s = raw_session(&user).await;
+        for folder in ["Trash", "Junk", "Archive"] {
+            s.create(folder).await.unwrap();
+        }
+        for i in 1..=6 {
+            // The last one has no Message-ID to be found by.
+            let id = if i < 6 {
+                format!("Message-ID: <undo-{i}@example.com>\r\n")
+            } else {
+                String::new()
+            };
+            let raw = format!(
+                "From: Ada <ada@example.com>\r\nTo: {user}\r\nSubject: Mail {i}\r\n\
+                 Date: Mon, 1 Jun 2026 10:0{i}:00 +0000\r\n{id}\r\nText {i}\r\n"
+            );
+            let flags = if i % 2 == 0 { "(\\Seen)" } else { "()" };
+            s.append("INBOX", Some(flags), None, raw).await.unwrap();
+        }
+        let _ = s.logout().await;
+    }
+    let core = Arc::new(Core::new(
+        Db::open_in_memory().unwrap(),
+        Secrets::from_key(&[9u8; 32]).unwrap(),
+        OAuthConfig::default(),
+        Arc::new(NoEvents),
+    ));
+    let app = App::new(core.clone());
+    app.add_account(
+        NewAccountInput {
+            email: user.clone(),
+            display_name: "Test".into(),
+            provider_id: None,
+            username: user.clone(),
+            imap: imap_cfg(),
+            smtp: smtp_cfg(),
+            auth: NewAuth::Password {
+                password: "secret".into(),
+            },
+        },
+        |_| Ok(()),
+    )
+    .await
+    .unwrap();
+    let before = eventually("six mails", || {
+        let m = inbox(&app);
+        (m.len() == 6).then_some(m)
+    })
+    .await;
+    let look = |rows: &[MessageSummary]| -> Vec<_> {
+        rows.iter()
+            .map(|m| (m.subject.clone(), m.seen, m.flagged))
+            .collect()
+    };
+    let folders = app.list_folders(false).unwrap().folders;
+    let folder = |role: &str| folders.iter().find(|f| f.role == role).unwrap().clone();
+
+    for wait in [0, 2, 10, 50, 1500] {
+        for role in ["trash", "junk", "archive"] {
+            let rows = inbox(&app);
+            // Read, unread, and the one without a Message-ID.
+            let ids: Vec<i64> = rows[..3].iter().map(|m| m.id).collect();
+            let action = match role {
+                "trash" => app.delete_messages(&ids, false),
+                "junk" => app.mark_junk(&ids, true, false),
+                _ => app.archive_messages(&ids, false),
+            }
+            .unwrap()
+            .unwrap();
+            assert_eq!(inbox(&app).len(), 3);
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            if wait > 1000 {
+                let there = server_state(&user, &folder(role).path).await;
+                assert_eq!(there.len(), 3, "moved to {role}");
+            }
+            assert_eq!(app.undo(action).unwrap().mails, 3);
+            assert_eq!(look(&inbox(&app)), look(&before), "at once");
+            eventually_async("back on the server", || {
+                let (user, path) = (user.clone(), folder(role).path);
+                async move {
+                    let (home, away) = (
+                        server_state(&user, "INBOX").await,
+                        server_state(&user, &path).await,
+                    );
+                    let read = home.iter().filter(|(_, seen)| *seen).count();
+                    (home.len() == 6 && read == 3 && away.is_empty()).then_some(())
+                }
+            })
+            .await;
+            // Reading needs the UID the mail has now.
+            for m in &inbox(&app)[..3] {
+                let detail = app.get_message(m.id).await.unwrap();
+                assert!(detail.text.unwrap().starts_with("Text"));
+            }
+            app.sync_now(None);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(look(&inbox(&app)), look(&before), "after {wait} ms in {role}");
+            let view = View::Folder {
+                folder_id: folder(role).id,
+            };
+            assert!(app.list_messages(&view, 0, 10, false).unwrap().items.is_empty());
+        }
+    }
+
+    // Several steps, the last one first.
+    let ids: Vec<i64> = inbox(&app).iter().map(|m| m.id).collect();
+    let read = app.set_flags(&ids, FlagKind::Seen, true, None).unwrap().unwrap();
+    let star = app
+        .set_flags(&ids[..2], FlagKind::Flagged, true, None)
+        .unwrap()
+        .unwrap();
+    let moved = app.delete_messages(&ids[..2], false).unwrap().unwrap();
+    eventually_async("starred in the trash", || {
+        let user = user.clone();
+        async move { (server_starred(&user, "Trash").await == 2).then_some(()) }
+    })
+    .await;
+    for action in [moved, star, read] {
+        app.undo(action).unwrap();
+    }
+    assert_eq!(look(&inbox(&app)), look(&before));
+    eventually_async("everything as before", || {
+        let user = user.clone();
+        async move {
+            let home = server_state(&user, "INBOX").await;
+            let read = home.iter().filter(|(_, seen)| *seen).count();
+            (home.len() == 6 && read == 3 && server_starred(&user, "INBOX").await == 0).then_some(())
+        }
+    })
+    .await;
+}

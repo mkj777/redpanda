@@ -426,16 +426,23 @@ function Conversation({ summary }: { summary: MessageSummary }) {
   const leaving = useRef(markOnLeave);
   useEffect(() => {
     const showing = (thread ?? []).filter((m) => expanded.has(m.id));
-    for (const m of showing) opened.current.set(m.id, m);
+    // Undoing opened this mail or is about to leave it: it stays as it is.
+    const leave = () => {
+      if (!showing.length || useMail.getState().leaveUnread !== summary.id) return false;
+      for (const m of showing) marked.current.add(m.id);
+      useMail.setState({ leaveUnread: null });
+      return true;
+    };
+    if (leave()) return;
+    for (const m of showing) if (!marked.current.has(m.id)) opened.current.set(m.id, m);
     if (leaving.current) return;
     const mark = () => {
-      for (const m of showing) {
-        // Once per mail, so one marked unread again by hand stays unread.
-        if (marked.current.has(m.id)) continue;
-        marked.current.add(m.id);
-        const restRead = (thread ?? []).every((x) => x.seen || marked.current.has(x.id));
-        void markSeen(m, restRead ? summary.id : null);
-      }
+      if (leave()) return;
+      // Once per mail, so one marked unread again by hand or with Ctrl+Z stays unread.
+      const fresh = showing.filter((m) => !marked.current.has(m.id));
+      for (const m of fresh) marked.current.add(m.id);
+      const restRead = (thread ?? []).every((x) => x.seen || marked.current.has(x.id));
+      void markSeen(fresh, restRead ? summary.id : null);
     };
     // A click means this mail. The arrow keys pass over many on the way to it.
     if (!useMail.getState().byKey) return mark();
@@ -445,7 +452,8 @@ function Conversation({ summary }: { summary: MessageSummary }) {
   useEffect(
     () => () => {
       if (!leaving.current || useMail.getState().selectedId === summary.id) return;
-      for (const m of opened.current.values()) void markSeen(m);
+      if (useMail.getState().leftByUndo === summary.id) return useMail.setState({ leftByUndo: null });
+      void markSeen([...opened.current.values()]);
     },
     [summary.id],
   );

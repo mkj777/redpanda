@@ -2,6 +2,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { forwardRef, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, isTauri, listen, type CaptionState } from "@/lib/ipc";
+import { isMac } from "@/lib/platform";
 import { cn } from "@/lib/format";
 import { DownloadsButton } from "./Downloads";
 
@@ -9,9 +10,6 @@ import { DownloadsButton } from "./Downloads";
 const GLYPH = { minimize: "\uE921", maximize: "\uE922", restore: "\uE923", close: "\uE8BB" };
 
 const appWindow = () => getCurrentWindow();
-
-/** macOS draws its own traffic lights over the overlay title bar, so the caption buttons stay away. */
-const isMac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
 
 interface CaptionButtonProps {
   label: string;
@@ -102,6 +100,7 @@ export function TitleBar() {
       data-inactive={focused ? undefined : ""}
       className="group relative z-[45] flex h-8 shrink-0 items-center border-b border-line bg-sidebar"
     >
+      {/* macOS draws its own traffic lights over the title bar, so the caption buttons stay away. */}
       {isMac && <div className="h-full w-[78px] shrink-0" />}
       <div data-tauri-drag-region className="drag h-full flex-1" />
       <div className="no-drag flex h-full">

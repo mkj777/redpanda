@@ -14,6 +14,7 @@ pub mod store;
 pub mod sync;
 mod titlebar;
 pub(crate) mod tray;
+pub mod undo;
 pub mod unsubscribe;
 mod update;
 
@@ -346,6 +347,7 @@ pub fn run() {
             commands::delete_messages,
             commands::archive_messages,
             commands::mark_junk,
+            commands::undo,
             commands::create_archive_folder,
             commands::allow_remote_content,
             commands::list_subscriptions,

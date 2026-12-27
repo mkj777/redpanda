@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { archive, compose, remove, reply, toggleFlagged, toggleSeen } from "@/lib/actions";
+import { isUndoKey, undoLast } from "@/lib/undo";
 import { useMail } from "@/stores/mail";
 import { useUi } from "@/stores/ui";
 
@@ -15,14 +16,22 @@ function menuOpen() {
   return document.querySelector('[role="menu"]') !== null;
 }
 
-/** Gmail-style single key shortcuts. Inactive while typing, while a dialog or a menu is open, and
+/** Gmail-style single key shortcuts, and Ctrl+Z. Inactive while typing, while a dialog or a menu is open, and
  * for keys something else already handled, such as Escape closing a menu. */
 export function useShortcuts() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || isTyping(e.target) || menuOpen()) return;
+      if (e.defaultPrevented || isTyping(e.target) || menuOpen()) return;
       const ui = useUi.getState();
       if (ui.composer || ui.wizardOpen || ui.settingsOpen || ui.unsubscribe) return;
+      if (isUndoKey(e)) {
+        // The browser would undo typing in a field that was left.
+        e.preventDefault();
+        // Held down it would run through everything.
+        if (!e.repeat) void undoLast();
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       const mail = useMail.getState();
       const open = mail.messages.find((m) => m.id === mail.selectedId);
       // Archive, delete, star and read apply to all selected, answering only to a single mail.

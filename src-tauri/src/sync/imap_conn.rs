@@ -1,14 +1,17 @@
 //! Connecting and logging in to IMAP servers over TLS, STARTTLS or (local only) plain TCP.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
+use std::io;
+use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
-use async_imap::imap_proto::{MailboxDatum, Response, Status};
+use async_imap::imap_proto::{MailboxDatum, Response, ResponseCode, Status, UidSetMember};
 use async_imap::types::Mailbox;
 use futures::TryStreamExt;
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_rustls::rustls::pki_types::ServerName;
@@ -83,9 +86,47 @@ fn keep_alive(tcp: &TcpStream) {
     }
 }
 
+/// Reports a connection the server closed as an error. The library takes the end of the stream for
+/// the end of the answer: a SEARCH would have found nothing and a SELECT an empty folder, and mail
+/// that is still there would count as gone.
+#[derive(Debug)]
+struct EndIsError(Stream);
+
+impl AsyncRead for EndIsError {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let (before, room) = (buf.filled().len(), buf.remaining());
+        let res = Pin::new(&mut self.0).poll_read(cx, buf);
+        if matches!(res, Poll::Ready(Ok(()))) && room > 0 && buf.filled().len() == before {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "server closed the connection",
+            )));
+        }
+        res
+    }
+}
+
+impl AsyncWrite for EndIsError {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+
 /// Sends a command as one packet. The library writes tag, command and line end one by one.
 fn buffered(stream: Stream) -> Stream {
-    Box::new(tokio::io::BufWriter::new(stream))
+    Box::new(tokio::io::BufWriter::new(EndIsError(stream)))
 }
 
 pub async fn connect(cfg: &ServerConfig) -> Result<Client> {
@@ -293,6 +334,71 @@ pub async fn uid_searches<const N: usize>(
         }
     }
     refused.map_or(Ok(found), Err)
+}
+
+/// What a server says about messages it moved or copied (COPYUID, RFC 4315).
+#[derive(Debug, Clone, Default)]
+pub struct Moved {
+    /// Of the folder they are in now.
+    pub uidvalidity: Option<u32>,
+    /// From the UID each message had to the one it got. Empty when the server does not say.
+    pub uids: HashMap<u32, u32>,
+}
+
+/// Moves or copies messages of the selected folder and reads where they went.
+pub async fn transfer(session: &mut Session, uids: &[u32], target: &str, copy: bool) -> Result<Moved> {
+    if target.contains(['\r', '\n']) {
+        return Err(AppError::Invalid("folder name".into()));
+    }
+    let name = target.replace('\\', "\\\\").replace('"', "\\\"");
+    let command = if copy { "COPY" } else { "MOVE" };
+    let tag = session
+        .run_command(format!("UID {command} {} \"{name}\"", uid_set(uids)))
+        .await?;
+    let mut moved = Moved::default();
+    loop {
+        let response = session
+            .read_response()
+            .await
+            .ok_or_else(|| AppError::Network("server closed the connection".into()))??;
+        let (code, end) = match response.parsed() {
+            Response::Data { code, .. } => (code, None),
+            Response::Done {
+                tag: done,
+                status,
+                code,
+                information,
+            } if *done == tag => (code, Some((status, information))),
+            _ => continue,
+        };
+        if let Some(ResponseCode::CopyUid(uidvalidity, from, to)) = code {
+            let (from, to) = (uid_list(from), uid_list(to));
+            if from.len() == to.len() {
+                moved.uidvalidity = Some(*uidvalidity);
+                moved.uids.extend(from.into_iter().zip(to));
+            }
+        }
+        match end {
+            Some((Status::Ok, _)) => return Ok(moved),
+            Some((_, why)) => {
+                return Err(AppError::Imap(
+                    why.as_deref().unwrap_or("move refused").to_string(),
+                ));
+            }
+            None => {}
+        }
+    }
+}
+
+fn uid_list(set: &[UidSetMember]) -> Vec<u32> {
+    let mut out = Vec::new();
+    for member in set {
+        match member {
+            UidSetMember::Uid(uid) => out.push(*uid),
+            UidSetMember::UidRange(range) => out.extend(range.clone()),
+        }
+    }
+    out
 }
 
 /// Formats UIDs as a compact IMAP sequence set, e.g. `1:3,7,9:12`.
