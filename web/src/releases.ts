@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 export const REPO = "https://github.com/mkj777/redpanda";
 export const LATEST = `${REPO}/releases/latest`;
@@ -8,11 +8,18 @@ const suffixes = { windows: "_x64-setup.exe", mac: "_universal.dmg" };
 type Platform = keyof typeof suffixes;
 type Installers = Partial<Record<Platform, string>>;
 
-export function desktopPlatform({ userAgent, maxTouchPoints }: Navigator): Platform | undefined {
+function desktopPlatform({ userAgent, maxTouchPoints }: Navigator): Platform | undefined {
   if (/Mobile/i.test(userAgent)) return;
   if (/Windows NT/i.test(userAgent)) return "windows";
   // iPadOS desktop browsing can report the same user agent as macOS.
   if (/Macintosh/i.test(userAgent) && maxTouchPoints <= 1) return "mac";
+}
+
+const never = () => () => {};
+
+/** Unknown in the prerendered page, known as soon as the browser takes over. */
+export function usePlatform() {
+  return useSyncExternalStore(never, () => desktopPlatform(navigator), () => undefined);
 }
 
 function installer(assets: unknown[], suffix: string): string | undefined {

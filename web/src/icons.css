@@ -14,12 +14,6 @@
   transform-origin: center;
 }
 
-.icon-inbox {
-  --main-motion: inbox-wiggle;
-  --icon-duration: .53s;
-  --hover-cycles: 1;
-}
-
 .icon-preview {
   --main-motion: window-open;
   --side-motion: window-fan;
@@ -83,7 +77,7 @@
     --download-duration: 1.12s;
   }
   .icon-control:hover .glyph-main {
-    animation: var(--main-motion) var(--icon-duration) ease-in-out var(--hover-cycles, infinite);
+    animation: var(--main-motion) var(--icon-duration) ease-in-out infinite;
   }
   .icon-control:hover .glyph-side {
     animation: var(--side-motion) var(--icon-duration) ease-in-out infinite;
@@ -122,13 +116,6 @@
   0%, 71% { opacity: 0; stroke-dashoffset: 1; }
   83% { opacity: 1; }
   100% { opacity: 1; stroke-dashoffset: 0; }
-}
-
-@keyframes inbox-wiggle {
-  0%, 100% { transform: none; }
-  25% { transform: rotate(-10deg); }
-  52% { transform: rotate(8deg); }
-  77% { transform: rotate(-4deg); }
 }
 
 @keyframes window-open {

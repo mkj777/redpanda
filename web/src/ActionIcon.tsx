@@ -1,5 +1,3 @@
-import "./icons.css";
-
 const artwork = {
   download: (
     <>
@@ -13,12 +11,6 @@ const artwork = {
         </g>
       </g>
     </>
-  ),
-  inbox: (
-    <g className="glyph-main">
-      <rect x="4.7" y="6.6" width="18.6" height="14.8" rx="4" />
-      <path d="m6.3 9 5.3 4.6a3.7 3.7 0 0 0 4.8 0L21.7 9" />
-    </g>
   ),
   preview: (
     <>

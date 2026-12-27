@@ -81,6 +81,8 @@ pnpm --dir web exec playwright install chromium
 pnpm --dir web exec playwright screenshot --viewport-size="1440,900" http://localhost:4173 /tmp/redpanda-website.png
 ```
 
+The app pictures on the site come from the browser preview. When the app looks different, start `pnpm exec vite --port 1437` in the repository root and take them again with `node scripts/shots.mjs` in `web/`.
+
 `scripts/check.sh` runs what needs no server besides `tests/sync.rs`, which brings its own. The GreenMail tests need Docker:
 
 ```sh

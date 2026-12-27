@@ -79,6 +79,26 @@ test.describe("first impression", () => {
     }
   });
 
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 700 }, { width: 390, height: 844 }]) {
+    test(`shows the app below the download without scrolling at ${viewport.width} pixels`, async ({ page }) => {
+      await page.setViewportSize(viewport);
+      await open(page);
+      const shot = page.getByRole("img", { name: /redpanda inbox window/ });
+      await expect(shot).toBeInViewport({ ratio: 0.1 });
+      const note = (await page.getByText("Free and open source").boundingBox())!;
+      expect(note.y + note.height).toBeLessThan((await shot.boundingBox())!.y);
+    });
+  }
+
+  test("can be read without JavaScript", async ({ browser, baseURL }) => {
+    const context = await browser.newContext({ baseURL, javaScriptEnabled: false });
+    const page = await context.newPage();
+    await page.goto("/");
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    await expect(page.getByTestId("download")).toHaveAttribute("href", LATEST);
+    await context.close();
+  });
+
   test("shows the real app", async ({ page }) => {
     await open(page);
     const shot = page.getByRole("img", { name: /redpanda.*(window|app|inbox)|(window|app|inbox).*redpanda/i }).first();
@@ -134,7 +154,7 @@ test.describe("download", () => {
   });
 });
 
-test.describe("hero navigation", () => {
+test.describe("hero", () => {
   test("zooms the photo on entry and scrolls the hero out with the page", async ({ page }) => {
     await open(page);
     const zoom = await page.locator(".hero-photo").evaluate(async (photo) => {
@@ -154,27 +174,6 @@ test.describe("hero navigation", () => {
     const hero = page.getByRole("region", { name: "redpanda", exact: true });
     expect((await hero.boundingBox())!.y).toBeCloseTo(-360);
     await expect(page.locator("#inbox")).toBeInViewport();
-  });
-
-  test("exploring the inbox scrolls through intermediate frames and focuses the preview", async ({ page }) => {
-    await open(page);
-    const travel = await page.getByRole("link", { name: "Explore the inbox" }).evaluate(async (link: HTMLAnchorElement) => {
-      const inbox = document.getElementById("inbox")!;
-      const end = window.scrollY + inbox.getBoundingClientRect().top;
-      const started = performance.now();
-      let intermediate = 0;
-      link.click();
-      do {
-        await new Promise(requestAnimationFrame);
-        if (window.scrollY > 10 && window.scrollY < end - 10) intermediate++;
-      } while (document.activeElement !== inbox && performance.now() - started < 2500);
-      return { intermediate, elapsed: performance.now() - started, error: Math.abs(window.scrollY - end) };
-    });
-    expect(travel.intermediate).toBeGreaterThan(5);
-    expect(travel.elapsed).toBeGreaterThan(800);
-    expect(travel.error).toBeLessThan(2);
-    await expect(page).toHaveURL(/#inbox$/);
-    await expect(page.locator("#inbox")).toBeFocused();
   });
 
   test("does not take over the scrolling", async ({ page }) => {
@@ -209,17 +208,6 @@ test.describe("less motion", () => {
       await expect.poll(opacity).toBeGreaterThan(0.95);
     }
     expect(await running()).toBe(0);
-  });
-
-  test("exploring the inbox uses the native fragment jump", async ({ page }) => {
-    await open(page);
-    const distance = await page.getByRole("link", { name: "Explore the inbox" }).evaluate(async (link: HTMLAnchorElement) => {
-      link.click();
-      await new Promise(requestAnimationFrame);
-      return Math.abs(document.getElementById("inbox")!.getBoundingClientRect().top);
-    });
-    expect(distance).toBeLessThan(2);
-    await expect(page).toHaveURL(/#inbox$/);
   });
 });
 
