@@ -757,6 +757,61 @@ Content-Type: text/plain; charset=utf-8\r\n\
         assert!(!h.has_attachments);
     }
 
+    /// The start of a mail as the sync reads it, from what follows its header.
+    fn preview_of_start(content_type: &str, body: &str, bytes: usize) -> String {
+        let header = format!("Subject: x\r\nMIME-Version: 1.0\r\nContent-Type: {content_type}\r\n\r\n");
+        parse_header(header.as_bytes(), Some(&body.as_bytes()[..bytes.min(body.len())])).preview
+    }
+
+    #[test]
+    fn a_text_cut_off_in_the_middle_is_decoded() {
+        let words = "Gr=C3=BC=C3=9Fe =\r\n=20\r\n=20\r\naus dem Garten.\r\n".repeat(200);
+        let qp = format!(
+            "--b1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n{words}"
+        );
+        // Wherever the cut is, also in the middle of `=C3`.
+        for bytes in 3040..3072 {
+            for kind in [
+                "multipart/alternative; boundary=\"b1\"",
+                "multipart/alternative; charset=utf-8; boundary=b1",
+            ] {
+                let preview = preview_of_start(kind, &qp, bytes);
+                assert!(preview.starts_with("Grüße aus dem Garten. Grüße"), "{preview}");
+                assert!(!preview.contains('='), "{preview}");
+            }
+        }
+        let base64 = base64::engine::general_purpose::STANDARD.encode("Grüße aus dem Garten. ".repeat(200));
+        let lines: Vec<&str> = (0..base64.len() / 76)
+            .map(|i| &base64[i * 76..(i + 1) * 76])
+            .collect();
+        let nested = format!(
+            "--b1\r\nContent-Type: multipart/alternative; boundary=\"b2\"\r\n\r\n--b2\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{}",
+            lines.join("\r\n")
+        );
+        for bytes in 3040..3072 {
+            let preview = preview_of_start("multipart/mixed; boundary=\"b1\"", &nested, bytes);
+            assert!(preview.starts_with("Grüße aus dem Garten. Grüße"), "{preview}");
+        }
+    }
+
+    #[test]
+    fn the_start_of_the_html_wins_once_it_shows_text() {
+        let mail = |html: &str| {
+            format!(
+                "--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n96\r\n(${{logo}})\r\nHello\r\n\
+                 --b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n{html}"
+            )
+        };
+        let kind = "multipart/alternative; boundary=b";
+        let html = "<html><head><style>p{color:red}</style></head><body><p>Hello you</p><p>and";
+        assert_eq!(preview_of_start(kind, &mail(html), 3072), "Hello you and");
+        // Until then the plain part has to do.
+        assert_eq!(
+            preview_of_start(kind, &mail("<html><head><style>p{color:"), 3072),
+            "96 (${logo}) Hello"
+        );
+    }
+
     #[test]
     fn thread_key_prefers_root_reference() {
         let refs = vec!["Root@x".to_string(), "mid@x".to_string()];

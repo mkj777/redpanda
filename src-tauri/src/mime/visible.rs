@@ -494,10 +494,7 @@ fn declarations(css: &str, mut found: impl FnMut(Declaration)) {
         let small = |limit: f32| length(value).map(|px| px <= limit);
         let (property, hides) = match name.as_ref() {
             "display" => (Property::Display, Some(value == "none")),
-            "visibility" => (
-                Property::Visibility,
-                Some(matches!(value, "hidden" | "collapse")),
-            ),
+            "visibility" => (Property::Visibility, Some(matches!(value, "hidden" | "collapse"))),
             "opacity" => (
                 Property::Opacity,
                 Some(value.parse::<f32>().is_ok_and(|n| n < 0.01)),
@@ -581,11 +578,8 @@ impl Compound {
     fn parse(s: &str) -> Option<Compound> {
         let mut compound = Compound::default();
         let end = s.find(['.', '#']).unwrap_or(s.len());
-        let is_name = |n: &str| {
-            !n.is_empty()
-                && n.chars()
-                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
-        };
+        let is_name =
+            |n: &str| !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'));
         let tag = &s[..end];
         if !tag.is_empty() && tag != "*" {
             if !is_name(tag) {
@@ -754,9 +748,7 @@ fn add_rule(prelude: &str, block: &str, rules: &mut Vec<Rule>) {
         let specificity = selector
             .iter()
             .map(|c| {
-                64 * u32::from(!c.id.is_empty())
-                    + 8 * c.classes.len() as u32
-                    + u32::from(!c.tag.is_empty())
+                64 * u32::from(!c.id.is_empty()) + 8 * c.classes.len() as u32 + u32::from(!c.tag.is_empty())
             })
             .sum::<u32>()
             .min(INLINE - 1);
@@ -801,10 +793,7 @@ mod tests {
         }
         sees("<div style='display:none'>x</div>Hello", "Hello");
         sees("<div style=display:none>x</div>Hello", "Hello");
-        sees(
-            "<span style=\"display:none\">x<div>y</div></span>Hello",
-            "Hello",
-        );
+        sees("<span style=\"display:none\">x<div>y</div></span>Hello", "Hello");
     }
 
     #[test]
@@ -834,7 +823,10 @@ mod tests {
             "<table><tr><td style=\"height:0;overflow:hidden\">Hello</td></tr></table>",
             "Hello",
         );
-        sees("<span style=\"max-height:0;overflow:hidden\">Hello</span>", "Hello");
+        sees(
+            "<span style=\"max-height:0;overflow:hidden\">Hello</span>",
+            "Hello",
+        );
     }
 
     #[test]
@@ -902,10 +894,7 @@ mod tests {
             "<style>.a{display:none}</style><p class=a style=\"display:block\">One</p>",
             "One",
         );
-        sees(
-            "<style media=\"print\">p{display:none}</style><p>One</p>",
-            "One",
-        );
+        sees("<style media=\"print\">p{display:none}</style><p>One</p>", "One");
         // Meant for Outlook, everyone else takes it for a comment.
         sees(
             "<!--[if mso]><style>p{display:none}</style><![endif]--><p>One</p>",

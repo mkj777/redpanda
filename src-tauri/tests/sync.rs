@@ -441,3 +441,67 @@ async fn a_sync_without_news_is_cheap_and_silent() {
         "nothing changed, so nothing to draw"
     );
 }
+
+/// What only the start of a message or the hidden part of its HTML says. See `plain_part` and
+/// `html` in the mailbox.
+const NOT_SEEN: &str = "SELECT COUNT(*) FROM messages \
+    WHERE preview LIKE '%=20%' OR preview LIKE '%logo%' OR preview LIKE '96%' OR preview LIKE '%4711%'";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn previews_show_what_the_mail_shows() {
+    let s = setup(300).await;
+    s.same("first sync").await;
+    s.texts_loaded().await;
+    assert_eq!(s.count(NOT_SEEN), 0);
+    assert_eq!(s.count("SELECT COUNT(*) FROM messages WHERE preview = ''"), 0);
+
+    let db = &s.app.core.db;
+    let previews = || -> BTreeMap<i64, String> {
+        db.read(|c| {
+            let mut stmt = c.prepare("SELECT id, preview FROM messages")?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .unwrap()
+    };
+    let right = previews();
+    // An older version left something else behind, in mails opened since and in others.
+    let spoil = |version: &str| {
+        db.with(|c| {
+            c.execute("UPDATE messages SET preview = '96 =20 =20 (${logo})'", [])?;
+            queries::set_setting(c, "preview_version", version)
+        })
+        .unwrap()
+    };
+    let inbox = s.app.list_folders(false).unwrap().folders;
+    let inbox = inbox.iter().find(|f| f.role == "inbox").unwrap().id;
+    let page = s
+        .app
+        .list_messages(&View::Folder { folder_id: inbox }, 0, 5, false)
+        .unwrap();
+    spoil("5");
+    for m in &page.items {
+        s.app.get_message(m.id).await.unwrap();
+        assert_eq!(
+            previews()[&m.id],
+            right[&m.id],
+            "opening a mail sets its preview right"
+        );
+    }
+    spoil("4");
+    s.app.refresh_previews().unwrap();
+    for m in &page.items {
+        assert_eq!(previews()[&m.id], right[&m.id], "opened mails are here already");
+    }
+    s.sync().await;
+    s.texts_loaded().await;
+    let own = s.count(
+        "SELECT COUNT(*) FROM messages m JOIN folders f ON f.id = m.folder_id \
+         WHERE f.role IN ('sent', 'drafts') AND NOT EXISTS (SELECT 1 FROM bodies b WHERE b.message_id = m.id)",
+    );
+    assert_eq!(
+        s.count(NOT_SEEN),
+        own,
+        "the others are read again, but not the user's own"
+    );
+}
