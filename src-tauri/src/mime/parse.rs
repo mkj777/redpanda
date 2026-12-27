@@ -4,6 +4,7 @@ use base64::Engine;
 use mail_parser::{HeaderValue, Message, MessageParser, MimeHeaders, PartType};
 
 use super::sanitize::sanitize_html;
+use super::visible::visible_html;
 use crate::model::{Address, AttachmentInfo};
 use crate::unsubscribe::{self, Unsubscribe};
 
@@ -31,12 +32,13 @@ pub fn parse_header(header: &[u8], partial_text: Option<&[u8]>) -> ParsedHeader 
     raw.extend_from_slice(header);
     if let Some(t) = partial_text {
         raw.extend_from_slice(t);
+        close_parts(&mut raw);
     }
     let Some(msg) = MessageParser::default().parse(&raw) else {
         return ParsedHeader::default();
     };
     let preview = if partial_text.is_some() {
-        message_text(&msg).map(|p| clean_preview(&p)).unwrap_or_default()
+        first_preview(&msg)
     } else {
         String::new()
     };
@@ -54,6 +56,49 @@ pub fn parse_header(header: &[u8], partial_text: Option<&[u8]>) -> ParsedHeader 
         has_attachments: has_attachments(&msg),
         unsubscribe: unsubscribe::from_header(header),
     }
+}
+
+/// Ends the parts of a message of which only the start was read. `mail_parser` does not decode a
+/// part without an end, so its text would come out as it was sent: `=20` or base64.
+fn close_parts(raw: &mut Vec<u8>) {
+    let text = String::from_utf8_lossy(raw);
+    let lower = text.to_ascii_lowercase();
+    let mut open: Vec<&str> = Vec::new();
+    for (at, key) in lower.match_indices("boundary=").take(MAX_BOUNDARIES) {
+        // Lowercasing ASCII keeps every position.
+        let rest = &text[at + key.len()..];
+        let boundary = match rest.strip_prefix('"') {
+            Some(quoted) => quoted.split('"').next(),
+            None => rest.split([';', '\r', '\n', ' ', '\t']).next(),
+        }
+        .unwrap_or_default();
+        if !boundary.is_empty() && !open.contains(&boundary) && !text.contains(&format!("--{boundary}--")) {
+            open.push(boundary);
+        }
+    }
+    let ends: String = open.iter().rev().map(|b| format!("\r\n--{b}--")).collect();
+    raw.extend_from_slice(ends.as_bytes());
+    raw.extend_from_slice(b"\r\n");
+}
+
+/// Real mails nest a handful of parts.
+const MAX_BOUNDARIES: usize = 16;
+
+/// The preview from the start of a message. Often that ends before the HTML shows any text, then
+/// the plain part has to do until the whole text is read.
+fn first_preview(msg: &Message) -> String {
+    let preview = message_text(msg).map(|t| clean_preview(&t)).unwrap_or_default();
+    if !preview.is_empty() {
+        return preview;
+    }
+    msg.text_body
+        .first()
+        .and_then(|i| msg.parts.get(*i as usize))
+        .and_then(|p| match &p.body {
+            PartType::Text(text) => Some(clean_preview(text)),
+            _ => None,
+        })
+        .unwrap_or_default()
 }
 
 fn has_attachments(msg: &Message) -> bool {
@@ -96,11 +141,25 @@ pub fn clean_preview(s: &str) -> String {
     out
 }
 
-/// Characters that take no room, used to pad the preview line of newsletters.
+/// Characters that take no room or show nothing, used to pad the preview line of newsletters.
 fn is_invisible(c: char) -> bool {
     matches!(
         c,
-        '\u{00AD}' | '\u{034F}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}'
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
     )
 }
 
@@ -545,101 +604,15 @@ fn message_text(msg: &Message) -> Option<String> {
     }
 }
 
-/// Tags whose text stands apart from what follows.
-const BLOCK_TAGS: &[&str] = &[
-    "address",
-    "article",
-    "aside",
-    "blockquote",
-    "center",
-    "dd",
-    "div",
-    "dl",
-    "dt",
-    "footer",
-    "h1",
-    "h2",
-    "h3",
-    "h4",
-    "h5",
-    "h6",
-    "header",
-    "hr",
-    "li",
-    "main",
-    "nav",
-    "ol",
-    "p",
-    "pre",
-    "section",
-    "table",
-    "td",
-    "th",
-    "tr",
-    "ul",
-];
-
-/// HTML as plain text. `mail_parser` starts a new line only at `<br>` and `</p>`, so text in
-/// separate `<div>`s, headings or table cells ran together: "Sign in to ClaudeClick the button".
+/// HTML as plain text, only what a reader sees of it.
 pub fn html_to_text(html: &str) -> String {
-    let html = &drop_hidden(html);
-    let mut marked = String::with_capacity(html.len() + html.len() / 8);
-    let mut last = 0;
-    for (at, _) in html.match_indices('<') {
-        let rest = &html[at + 1..];
-        let rest = rest.strip_prefix('/').unwrap_or(rest);
-        let end = rest
-            .find(|c: char| !c.is_ascii_alphanumeric())
-            .unwrap_or(rest.len());
-        let name = rest[..end].to_ascii_lowercase();
-        if BLOCK_TAGS.contains(&name.as_str()) {
-            marked.push_str(&html[last..at]);
-            marked.push_str("<br>");
-            last = at;
-        }
-    }
-    marked.push_str(&html[last..]);
-    let text = mail_parser::decoders::html::html_to_text(&marked);
+    let text = mail_parser::decoders::html::html_to_text(&visible_html(html));
     // Layout markup leaves many empty lines behind.
     text.lines()
         .map(str::trim_end)
         .filter(|l| !l.trim().is_empty())
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-/// Removes comments, and `<script>` and `<style>` with what they hold. GitHub, for one, puts a
-/// block of JSON in a script that would otherwise become the text of the mail.
-fn drop_hidden(html: &str) -> String {
-    let lower = html.to_ascii_lowercase();
-    let mut out = String::with_capacity(html.len());
-    // Everything before `kept` is dealt with, the search goes on at `from`.
-    let (mut kept, mut from) = (0, 0);
-    while let Some(start) = lower[from..].find('<').map(|i| from + i) {
-        let rest = &lower[start..];
-        let end = if rest.starts_with("<!--") {
-            // `<!-->` is a whole comment, so the end is searched from the dashes of the start.
-            lower[start + 2..].find("-->").map(|i| start + 2 + i + 3)
-        } else {
-            let Some(tag) = ["script", "style"].into_iter().find(|t| {
-                rest[1..].starts_with(t)
-                    && rest[1 + t.len()..]
-                        .chars()
-                        .next()
-                        .is_none_or(|c| c == '>' || c == '/' || c.is_ascii_whitespace())
-            }) else {
-                from = start + 1;
-                continue;
-            };
-            rest.find(&format!("</{tag}"))
-                .and_then(|i| rest[i..].find('>').map(|j| start + i + j + 1))
-        };
-        out.push_str(&html[kept..start]);
-        kept = end.unwrap_or(html.len());
-        from = kept;
-    }
-    out.push_str(&html[kept..]);
-    out
 }
 
 /// Decodes RFC 2047 encoded words, as in `=?UTF-8?Q?Rechnung_M=C3=A4rz.pdf?=`.
