@@ -68,6 +68,9 @@ test.describe("first impression", () => {
     expect(description!.length).toBeGreaterThan(50);
     expect(description!.length).toBeLessThan(170);
     await expect(page.locator('meta[property="og:title"]')).toHaveAttribute("content", /redpanda/i);
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", "https://www.redpandamail.app/");
+    await expect(page.locator('meta[property="og:url"]')).toHaveAttribute("content", "https://www.redpandamail.app/");
+    await expect(page.locator('meta[property="og:image"]')).toHaveAttribute("content", /^https:\/\/www\.redpandamail\.app\//);
     for (const [selector, attribute] of [
       ['meta[property="og:image"]', "content"],
       ['link[rel="icon"]', "href"],
