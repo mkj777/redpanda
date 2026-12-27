@@ -761,12 +761,30 @@ fn parse_flat(css: &str, only_showing: bool, rules: &mut Vec<Rule>) {
     }
 }
 
+/// Of the declarations of a block those that count: the last one for each property, with and
+/// without `!important`. Every selector of the block gets a copy, so there must not be many.
+fn effective<'a>(all: impl Iterator<Item = &'a Declaration>) -> Vec<Declaration> {
+    let mut kept: Vec<Declaration> = Vec::new();
+    for d in all {
+        match kept
+            .iter_mut()
+            .find(|k| k.property == d.property && k.important == d.important)
+        {
+            Some(k) => *k = *d,
+            None => kept.push(*d),
+        }
+    }
+    kept
+}
+
 fn add_rule(prelude: &str, block: &str, only_showing: bool, rules: &mut Vec<Rule>) {
     let mut all = Vec::new();
     declarations(block, |d| all.push(d));
     if all.is_empty() {
         return;
     }
+    let showing = effective(all.iter().filter(|d| !d.hides));
+    let all = effective(all.iter());
     for selector in prelude.split(',') {
         if rules.len() >= MAX_RULES {
             return;
@@ -783,7 +801,7 @@ fn add_rule(prelude: &str, block: &str, only_showing: bool, rules: &mut Vec<Rule
                 None => continue,
             },
         };
-        let declarations: Vec<Declaration> = all.iter().filter(|d| exact || !d.hides).copied().collect();
+        let declarations = if exact { &all } else { &showing };
         if selector.is_empty() || declarations.is_empty() {
             continue;
         }
@@ -797,7 +815,7 @@ fn add_rule(prelude: &str, block: &str, only_showing: bool, rules: &mut Vec<Rule
         rules.push(Rule {
             selector,
             specificity,
-            declarations,
+            declarations: declarations.clone(),
         });
     }
 }
@@ -805,6 +823,7 @@ fn add_rule(prelude: &str, block: &str, only_showing: bool, rules: &mut Vec<Rule
 #[cfg(test)]
 mod tests {
     use super::super::parse::html_to_text;
+    use super::style_rules;
 
     #[track_caller]
     fn sees(html: &str, text: &str) {
@@ -1032,5 +1051,17 @@ mod tests {
             "<i class=x></i>".repeat(20_000),
         );
         sees(&costly, "One");
+        // A long block for many selectors: only what counts of it is kept, so neither memory nor
+        // time grow with one times the other.
+        let long = format!(
+            "<style>{}{{{}display:none}}</style>{}<p>One</p>",
+            "i,".repeat(1999) + "i",
+            "display:block;".repeat(10_000),
+            "<i>x</i>".repeat(100),
+        );
+        sees(&long, "One");
+        let rules = style_rules(&long);
+        assert_eq!(rules.len(), 2000);
+        assert!(rules.iter().all(|r| r.declarations.len() == 2));
     }
 }
