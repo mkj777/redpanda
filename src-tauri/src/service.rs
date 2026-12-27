@@ -177,8 +177,6 @@ impl App {
         if stored.as_deref() == Some(PREVIEW_VERSION) {
             return Ok(());
         }
-        // Since version 3 texts come from the HTML; after that only script texts needed fixing.
-        let since_html = stored.and_then(|v| v.parse::<u32>().ok()).is_some_and(|v| v >= 3);
         // Opened mails: their text is made again from the stored message.
         let mut after = 0;
         loop {
@@ -189,14 +187,12 @@ impl App {
                 .iter()
                 .map(|(id, raw)| (*id, mime::parse::text_of(raw)))
                 .collect();
-            db.with(|c| {
+            db.with_low_priority(|c| {
                 let tx = c.transaction()?;
                 for (id, text) in &texts {
                     queries::set_body_text(&tx, *id, text.as_deref())?;
                     let preview = text.as_deref().map(mime::parse::clean_preview);
-                    if let Some(p) = preview.filter(|p| !p.is_empty()) {
-                        queries::set_preview(&tx, *id, &p)?;
-                    }
+                    queries::set_preview(&tx, *id, &preview.unwrap_or_default())?;
                 }
                 tx.commit()?;
                 Ok(())
@@ -204,27 +200,22 @@ impl App {
         }
         // Mails whose text was only read ahead get it again from the server, newest first. Until
         // then their preview is cleaned as it is.
-        if since_html {
-            db.with(|c| queries::reload_script_texts(c))?;
-        } else {
-            db.with(|c| queries::reload_texts(c))?;
+        let mut after = 0;
+        while let Some(last) = db.with_low_priority(|c| queries::reload_texts(c, after, 500))? {
+            after = last;
         }
         let mut after = 0;
-        loop {
-            let batch = db.read(|c| queries::preview_sources(c, after, 500))?;
-            let Some(last) = batch.last() else { break };
-            after = last.0;
-            db.with(|c| {
-                let tx = c.transaction()?;
-                for (id, preview) in &batch {
-                    let fresh = mime::parse::clean_preview(preview);
-                    if fresh != *preview {
-                        queries::set_preview(&tx, *id, &fresh)?;
-                    }
-                }
-                tx.commit()?;
-                Ok(())
-            })?;
+        // Read and written in one go, so a text loaded in between keeps its new preview.
+        while let Some(last) = db.with_low_priority(|c| {
+            let tx = c.transaction()?;
+            let batch = queries::preview_sources(&tx, after, 500)?;
+            for (id, preview) in &batch {
+                queries::set_preview(&tx, *id, &mime::parse::clean_preview(preview))?;
+            }
+            tx.commit()?;
+            Ok(batch.last().map(|(id, _)| *id))
+        })? {
+            after = last;
         }
         db.with(|c| queries::set_setting(c, SETTING_PREVIEW_VERSION, PREVIEW_VERSION))?;
         self.core.mail_changed("", None);
@@ -1461,8 +1452,9 @@ const SETTING_HTML_VERSION: &str = "html_version";
 /// Raise when the sanitizer changes its output, so stored bodies get cleaned again.
 const HTML_VERSION: &str = "4";
 const SETTING_PREVIEW_VERSION: &str = "preview_version";
-/// Raise when `clean_preview` changes its output, so stored previews are built again.
-const PREVIEW_VERSION: &str = "4";
+/// Raise when `clean_preview` or `html_to_text` changes its output, so stored previews are built
+/// again.
+const PREVIEW_VERSION: &str = "5";
 const SETTING_INSTALLING_UPDATE: &str = "installing_update";
 
 #[derive(Debug, Clone, Serialize)]

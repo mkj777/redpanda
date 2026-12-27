@@ -1284,8 +1284,14 @@ pub async fn fetch_body(conn: &mut Conn, message_id: i64) -> Result<()> {
     .await
     .map_err(|e| AppError::Other(e.to_string()))?;
     let has_attachments = parsed.attachments.iter().any(|a| !a.inline);
-    let preview = parsed.text.as_deref().map(crate::mime::parse::clean_preview);
-    core.db.with(|c| {
+    // The preview so far may come from the first bytes of the message. Now that all of it is here,
+    // the background no longer reads its text, so this is the last chance to set it right.
+    let preview = parsed
+        .text
+        .as_deref()
+        .map(crate::mime::parse::clean_preview)
+        .unwrap_or_default();
+    let changed = core.db.with(|c| {
         queries::save_body(
             c,
             message_id,
@@ -1298,11 +1304,11 @@ pub async fn fetch_body(conn: &mut Conn, message_id: i64) -> Result<()> {
             &raw,
         )?;
         queries::set_has_attachments(c, message_id, has_attachments)?;
-        if let Some(preview) = preview {
-            queries::set_preview_if_empty(c, message_id, &preview)?;
-        }
-        Ok(())
+        queries::set_preview(c, message_id, &preview)
     })?;
+    if changed {
+        core.mail_changed(&msg.account_id, Some(msg.folder_id));
+    }
     Ok(())
 }
 
