@@ -67,17 +67,17 @@ Compare two builds one after the other on the same computer. `--only open,search
 
 ## Tests
 
-The download site is under `web/`. CI runs the checks when a pull request is ready for review. From the repository root, install the site dependencies or run the checks locally:
+The download site is under `web/`. CI runs its full suite when a pull request is ready for review. For a draft, build the site locally and use the browser preview to verify the change:
 
 ```sh
 pnpm --dir web install --frozen-lockfile
-pnpm --dir web exec playwright install chromium
-bash scripts/check.sh web
+pnpm --dir web build
 ```
 
-For a headless screenshot of the built site, start `pnpm --dir web preview` in the background after the build, then run:
+For a headless screenshot, start `pnpm --dir web preview` in the background after the build, then run:
 
 ```sh
+pnpm --dir web exec playwright install chromium
 pnpm --dir web exec playwright screenshot --viewport-size="1440,900" http://localhost:4173 /tmp/redpanda-website.png
 ```
 
