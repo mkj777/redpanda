@@ -9,7 +9,7 @@ const S = require("./small-art");
 
 const OUT = process.argv[2] || require("path").join(__dirname, "lab");
 fs.mkdirSync(OUT, { recursive: true });
-const NAMES = ["maske", "versteck", "schweif", "siegel"];
+const NAMES = ["versteck", "schweif", "siegel"];
 const svgAt = (n, s) => (s <= 32 && S[n + "_small"](s)) || V[n]();
 const raster = (svg, s) => new Resvg(svg, { fitTo: { mode: "width", value: s } }).render();
 const rgba = (svg, s) => { const r = raster(svg, s); return { w: r.width, h: r.height, d: Buffer.from(r.pixels) }; };
@@ -117,7 +117,6 @@ const toPng = (buf, w, h, ch = 3) => sharp(buf, { raw: { width: w, height: h, ch
 
   // WCAG pairs on the key colour relationships
   const pairs = {
-    maske: [["Creme / Rost-Plate (Mitte)", "#FFF8EF", "#D9581E"], ["Auge / Rost-Plate", "#1C1917", "#D9581E"], ["Nase / Creme", "#1C1917", "#FFF8EF"]],
     versteck: [["Kopf / Tasche", "#D9581E", "#FFFFFF"], ["Auge / Kopf", "#1C1917", "#D9581E"], ["Tasche / Rückseite", "#FFFFFF", "#D8B694"]],
     schweif: [["Rost / Plate", "#D9581E", "#231E1B"], ["Ring / Rost", "#F7D9B6", "#D9581E"], ["Ring / Plate", "#F7D9B6", "#231E1B"]],
     siegel: [["Siegel / Papier", "#C9461A", "#F6EBDD"], ["Emblem-Creme / Siegel", "#FFF8EF", "#C9461A"], ["Papier / Taskleiste hell", "#F6EBDD", "#F3F3F3"]],

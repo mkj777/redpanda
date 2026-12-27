@@ -14,3 +14,7 @@ oauth.json
 .env.*
 
 .playwright-mcp/
+
+# Playwright
+test-results/
+playwright-report/

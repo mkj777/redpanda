@@ -241,7 +241,7 @@ describe("subscriptions view", () => {
     // The quiet ones at the end, the unsubscribed one that still sends among the active.
     expect(subs[subs.length - 1].active).toBe(false);
     expect(subs.find((s) => s.unsubscribedAt != null)?.active).toBe(true);
-    expect(subs.some((s) => s.sender.email === "deals@gewinn.example")).toBe(false);
+    expect(subs.some((s) => s.sender.email === "deals@prizes.example")).toBe(false);
 
     const key = subscriptionKey(subs[0]);
     useMail.getState().selectSub(key);

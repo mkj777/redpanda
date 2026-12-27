@@ -10,30 +10,6 @@ const poly = (pts, fill) => `<path d="M${pts.map((p) => p.join(",")).join("L")}Z
 const mx = (n, pts) => pts.map(([x, y]) => [n - x, y]);
 const rect = (x, y, w, h, fill, rx = 0) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" fill="${fill}"/>`;
 
-// ------------------------------------------------------------------ A: Maske
-// per size: ears, eyes, envelope (x0, y0, x1, y1, notch tip y), nose, brows
-const A = {
-  16: { ear: [[2, 5], [2.5, 1], [6.5, 3.5]], earIn: null, eye: [4, 5, 2, 2], env: [2, 7, 14, 14, 10.5], nose: [7, 9, 2, 2], brow: null, r: 1.5 },
-  20: { ear: [[2.5, 6.5], [3, 1.5], [8, 4.5]], earIn: null, eye: [5, 6, 2, 2], env: [3, 9, 17, 17, 13], nose: [9, 11, 2, 2], brow: null, r: 2 },
-  24: { ear: [[3, 8], [3.5, 2], [9.5, 5.5]], earIn: [[4.3, 7.5], [4.5, 4.2], [8.2, 6]], eye: [6, 8, 3, 3], env: [3, 11, 21, 20, 15.5], nose: [11, 13, 2, 2], brow: null, r: 2.5 },
-  32: { ear: [[4, 10], [4.5, 3], [11.5, 7]], earIn: [[5.5, 9.4], [5.6, 5.4], [10, 7.6]], eye: [8, 11, 3, 3], env: [4, 15, 28, 27, 21], nose: [14, 18, 4, 3], brow: null, r: 3 },
-};
-function maske_small(n) {
-  const k = A[n];
-  if (!k) return null;
-  const [x0, y0, x1, y1, ty] = k.env, c = n / 2, r = k.r;
-  const env = `M${x0} ${y0} L${c} ${ty} L${x1} ${y0} V${y1 - r} Q${x1} ${y1} ${x1 - r} ${y1} H${x0 + r} Q${x0} ${y1} ${x0} ${y1 - r} Z`;
-  const [ex, ey, ew, eh] = k.eye, [nx, ny, nw, nh] = k.nose;
-  return svg(n, `<defs>${grad("p", P.rustHi, P.rustLo)}${grad("c", "#FFFBF6", P.creamLo)}</defs>
-  <path d="${squircle(n / 2, n / 2, n / 2, 5, 360)}" fill="url(#p)"/>
-  ${poly(k.ear, P.cream)}${poly(mx(n, k.ear), P.cream)}
-  ${k.earIn ? poly(k.earIn, P.fur) + poly(mx(n, k.earIn), P.fur) : ""}
-  ${k.brow ? `<rect x="${k.brow[0]}" y="${k.brow[1]}" width="${k.brow[2]}" height="${k.brow[3]}" rx="${k.brow[3] / 2}" fill="${P.cream}"/><rect x="${n - k.brow[0] - k.brow[2]}" y="${k.brow[1]}" width="${k.brow[2]}" height="${k.brow[3]}" rx="${k.brow[3] / 2}" fill="${P.cream}"/>` : ""}
-  <path d="${env}" fill="url(#c)"/>
-  ${rect(ex, ey, ew, eh, P.ink, ew > 2 ? 0.6 : 0)}${rect(n - ex - ew, ey, ew, eh, P.ink, ew > 2 ? 0.6 : 0)}
-  ${rect(nx, ny, nw, nh, P.ink, nh > 2 ? 1 : 0.5)}`);
-}
-
 // ------------------------------------------------------------------ B: Versteck
 const B = {
   16: { back: [1, 7, 15, 15], head: [4, 3, 12, 12], ear: [[3.5, 6], [3.5, 1], [7, 3.5]], eye: [5, 6, 2, 2], muz: null, nose: [7, 8, 2, 0], pocket: [1, 9, 15, 15, 12], r: 1.5 },
@@ -113,4 +89,4 @@ function siegel_small(n) {
   <path d="${envD}" fill="${P.cream}"/>`);
 }
 
-module.exports = { maske_small, versteck_small, schweif_small, siegel_small };
+module.exports = { versteck_small, schweif_small, siegel_small };
