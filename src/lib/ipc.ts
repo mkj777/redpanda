@@ -215,13 +215,22 @@ export interface NewAccountInput {
   username: string;
   imap: ServerConfig;
   smtp: ServerConfig;
-  auth: { type: "password"; password: string } | { type: "oauth"; provider: OAuthProvider };
+  auth: { type: "password"; password: string } | { type: "oauth"; provider: OAuthProvider; clientId?: string };
 }
 
 export interface OAuthStatus {
   google: boolean;
   microsoft: boolean;
+  microsoftClientId: string | null;
   configPath: string | null;
+}
+
+/** What adding an account returns; the full account follows with the next listing. */
+export interface AddedAccount {
+  id: string;
+  email: string;
+  /** The organization allows reading but not sending over SMTP. */
+  sendingBlocked: boolean;
 }
 
 export interface AppError {
@@ -250,7 +259,7 @@ export const api = {
   listAccounts: () => call<Account[]>("list_accounts"),
   discover: (email: string) => call<DiscoveryResult>("discover", { email }),
   oauthStatus: () => call<OAuthStatus>("oauth_status"),
-  addAccount: (input: NewAccountInput) => call<Account>("add_account", { input }),
+  addAccount: (input: NewAccountInput) => call<AddedAccount>("add_account", { input }),
   reauthAccount: (accountId: string, password?: string) =>
     call<void>("reauth_account", { accountId, password: password ?? null }),
   cancelOauth: () => call<void>("cancel_oauth"),

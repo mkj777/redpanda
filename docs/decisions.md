@@ -12,3 +12,5 @@ One line per decision, with date.
 - [superseded 2026-12-23] 2026-12-22: The review jobs take their scripts from `github.workflow_sha`, not from the head of the pull request, so workflow and scripts always match, also on an outdated branch.
 - 2026-12-23: Review and fixer come from mkj777/claude-review, the same for all repositories; the copy here is gone. Before, every change to them had to be made in each repository. What a review does stays as decided on 2026-12-22.
 - 2026-12-23: A pull request with the label `auto-merge` is merged by the shared flow after review and fixer, once all checks are green. Only the user sets the label, so the decision to merge stays theirs, but they need to come back only when something is open.
+- 2026-12-26: A Microsoft client ID can be typed in the account wizard and is stored with that account, not in `oauth.json`, because tokens only renew with the app they came from and an ID an organization registered for itself must not touch other accounts.
+- 2026-12-26: An Exchange Online account whose organization blocks SMTP is added for reading, and the wizard says so; any other SMTP error still stops the setup.

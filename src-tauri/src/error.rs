@@ -21,6 +21,20 @@ pub enum AppError {
     AuthRequired,
     #[error("OAuth is not configured for {0}")]
     OAuthNotConfigured(String),
+    /// Microsoft gave the app no access; in an organization its IT has to approve the app.
+    #[error("the organization has not approved the app: {0}")]
+    OrgConsent(String),
+    /// A policy of the organization stops the sign-in, whatever the user agrees to.
+    #[error("the organization blocks this sign-in: {0}")]
+    OrgBlocked(String),
+    #[error("the client ID was not accepted: {0}")]
+    OAuthClient(String),
+    /// The sign-in worked, but the mailbox does not let mail programs in.
+    #[error("the mailbox does not allow IMAP: {0}")]
+    ImapDisabled(String),
+    /// Exchange Online refuses to send over SMTP for this mailbox or organization.
+    #[error("the organization does not allow sending over SMTP: {0}")]
+    SmtpDisabled(String),
     #[error("secret store error: {0}")]
     Secrets(String),
     #[error("not found: {0}")]
@@ -45,6 +59,11 @@ impl AppError {
             AppError::Auth(_) => "auth",
             AppError::AuthRequired => "auth_required",
             AppError::OAuthNotConfigured(_) => "oauth_not_configured",
+            AppError::OrgConsent(_) => "org_consent",
+            AppError::OrgBlocked(_) => "org_blocked",
+            AppError::OAuthClient(_) => "oauth_client",
+            AppError::ImapDisabled(_) => "imap_disabled",
+            AppError::SmtpDisabled(_) => "smtp_disabled",
             AppError::Secrets(_) => "secrets",
             AppError::NotFound(_) => "not_found",
             AppError::NoArchiveFolder => "no_archive_folder",
@@ -117,12 +136,21 @@ impl From<serde_json::Error> for AppError {
     }
 }
 
+/// Exchange Online answers with 5.7.139 when a policy stops the login, mostly because authenticated
+/// SMTP is switched off for the tenant or the mailbox. A bad or expired token gets 5.7.3 instead.
+fn smtp_disabled(msg: &str) -> bool {
+    msg.contains("5.7.139") && !msg.contains("credentials were incorrect")
+}
+
 impl From<lettre::transport::smtp::Error> for AppError {
     fn from(e: lettre::transport::smtp::Error) -> Self {
-        if e.is_permanent() && e.to_string().contains("535") {
-            AppError::Auth(e.to_string())
+        let msg = e.to_string();
+        if e.is_permanent() && smtp_disabled(&msg) {
+            AppError::SmtpDisabled(msg)
+        } else if e.is_permanent() && msg.contains("535") {
+            AppError::Auth(msg)
         } else {
-            AppError::Smtp(e.to_string())
+            AppError::Smtp(msg)
         }
     }
 }

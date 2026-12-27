@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
 use crate::accounts::discovery::{self, DiscoveryResult};
-use crate::accounts::oauth::{self, OAuthConfig, OAuthProvider};
+use crate::accounts::oauth::{self, OAuthConfig, OAuthProvider, OwnApp};
 use crate::accounts::secrets::StoredSecret;
 use crate::accounts::{providers, LoginSecret, ACCOUNT_COLORS};
 use crate::core::Core;
@@ -38,8 +38,15 @@ pub struct AccountView {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum NewAuth {
-    Password { password: String },
-    Oauth { provider: OAuthProvider },
+    Password {
+        password: String,
+    },
+    Oauth {
+        provider: OAuthProvider,
+        /// A Microsoft client ID typed in the wizard, instead of the one redpanda has.
+        #[serde(default, rename = "clientId")]
+        client_id: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -58,6 +65,15 @@ pub struct NewAccountInput {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AddedAccount {
+    #[serde(flatten)]
+    pub account: Account,
+    /// The organization allows reading but not sending over SMTP.
+    pub sending_blocked: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FolderList {
     pub folders: Vec<Folder>,
     pub unified: UnifiedCounts,
@@ -68,6 +84,8 @@ pub struct FolderList {
 pub struct OAuthStatus {
     pub google: bool,
     pub microsoft: bool,
+    /// Not a secret. The wizard names it in the request to an organization's IT.
+    pub microsoft_client_id: Option<String>,
     pub config_path: Option<String>,
 }
 
@@ -121,6 +139,19 @@ pub struct App {
 const SERVER_SEARCH_TIMEOUT: Duration = Duration::from_secs(20);
 /// Searches in the search box whose server hits are kept, so going back to one still has them.
 const KEPT_SEARCHES: usize = 8;
+
+/// Microsoft just issued the token, so a mailbox that refuses it does not allow IMAP.
+async fn verify_imap(
+    auth_type: AuthType,
+    cfg: &ServerConfig,
+    username: &str,
+    secret: &LoginSecret,
+) -> Result<()> {
+    match imap_conn::verify_login(cfg, username, secret).await {
+        Err(AppError::Auth(msg)) if auth_type == AuthType::OauthMicrosoft => Err(AppError::ImapDisabled(msg)),
+        r => r,
+    }
+}
 
 impl App {
     pub fn new(core: Arc<Core>) -> App {
@@ -261,6 +292,7 @@ impl App {
         let status = OAuthStatus {
             google: cfg.google.is_some(),
             microsoft: cfg.microsoft.is_some(),
+            microsoft_client_id: cfg.microsoft.as_ref().map(|c| c.client_id.clone()),
             config_path: OAuthConfig::config_path().map(|p| p.display().to_string()),
         };
         if let Ok(mut c) = self.core.oauth.write() {
@@ -278,6 +310,7 @@ impl App {
     async fn run_oauth(
         &self,
         provider: OAuthProvider,
+        app: Option<&OwnApp>,
         login_hint: Option<&str>,
         open: impl FnOnce(&str) -> Result<()>,
     ) -> Result<oauth::TokenSet> {
@@ -288,14 +321,14 @@ impl App {
             }
         }
         let config = self.core.oauth_config();
-        oauth::authorize(&self.core.http, &config, provider, login_hint, open, rx).await
+        oauth::authorize(&self.core.http, &config, provider, app, login_hint, open, rx).await
     }
 
     pub async fn add_account(
         &self,
         input: NewAccountInput,
         open: impl FnOnce(&str) -> Result<()>,
-    ) -> Result<AccountView> {
+    ) -> Result<AddedAccount> {
         let mut email = input.email.trim().to_lowercase();
         if discovery::split_email(&email).is_none() {
             return Err(AppError::Invalid("invalid email address".into()));
@@ -321,14 +354,21 @@ impl App {
                     },
                 )
             }
-            NewAuth::Oauth { provider: p } => {
-                let tokens = self.run_oauth(*p, Some(&email), open).await?;
+            NewAuth::Oauth {
+                provider: p,
+                client_id,
+            } => {
+                let app = client_id
+                    .as_deref()
+                    .filter(|id| *p == OAuthProvider::Microsoft && !id.trim().is_empty())
+                    .map(|id| OwnApp::new(id, &email))
+                    .transpose()?;
+                let tokens = self.run_oauth(*p, app.as_ref(), Some(&email), open).await?;
                 // The account the user picked in the browser wins over the typed address.
-                if let Some(signed_in) = tokens.email.clone() {
-                    if signed_in != email {
-                        email = signed_in.clone();
-                        username = signed_in;
-                    }
+                let (signed_in, login) = tokens.identity(&email);
+                if signed_in != email || tokens.login.is_some() {
+                    email = signed_in;
+                    username = login;
                 }
                 let auth_type = match p {
                     OAuthProvider::Google => AuthType::OauthGoogle,
@@ -341,6 +381,7 @@ impl App {
                         access_token: tokens.access_token,
                         refresh_token: tokens.refresh_token.unwrap_or_default(),
                         expires_at: tokens.expires_at,
+                        app,
                     },
                 )
             }
@@ -356,8 +397,15 @@ impl App {
             return Err(AppError::Invalid(format!("{email} is already set up")));
         }
 
-        imap_conn::verify_login(&input.imap, &username, &secret).await?;
-        smtp::verify_login(&input.smtp, &username, &secret).await?;
+        verify_imap(auth_type, &input.imap, &username, &secret).await?;
+        let sending_blocked = match smtp::verify_login(&input.smtp, &username, &secret).await {
+            Ok(()) => false,
+            Err(AppError::SmtpDisabled(msg)) => {
+                tracing::warn!("the account can read but not send: {msg}");
+                true
+            }
+            Err(e) => return Err(e),
+        };
 
         let count = self.core.db.with(|c| queries::list_accounts(c))?.len();
         let display_name = if input.display_name.trim().is_empty() {
@@ -386,11 +434,9 @@ impl App {
             Ok(())
         })?;
         self.sync.start(&account.id);
-        Ok(AccountView {
+        Ok(AddedAccount {
             account,
-            aliases: vec![],
-            status: SyncState::Syncing,
-            status_error: None,
+            sending_blocked,
         })
     }
 
@@ -403,11 +449,18 @@ impl App {
         let account = self.core.db.with(|c| queries::get_account(c, account_id))?;
         let (secret, stored) = match OAuthProvider::from_auth_type(account.auth_type) {
             Some(p) => {
-                let tokens = self.run_oauth(p, Some(&account.email), open).await?;
-                if tokens.email.as_deref().is_some_and(|e| e != account.email) {
+                // An unreadable old secret must not stop the sign-in that replaces it.
+                let app = match self.core.db.with(|c| self.core.secrets.load(c, account_id)) {
+                    Ok(StoredSecret::Oauth { app, .. }) => app,
+                    _ => None,
+                };
+                let tokens = self
+                    .run_oauth(p, app.as_ref(), Some(&account.username), open)
+                    .await?;
+                if !tokens.belongs_to(&account.email, &account.username) {
                     return Err(AppError::Invalid(format!(
                         "signed in as {}, expected {}",
-                        tokens.email.unwrap_or_default(),
+                        tokens.email.or(tokens.login).unwrap_or_default(),
                         account.email
                     )));
                 }
@@ -417,6 +470,7 @@ impl App {
                         access_token: tokens.access_token,
                         refresh_token: tokens.refresh_token.unwrap_or_default(),
                         expires_at: tokens.expires_at,
+                        app,
                     },
                 )
             }
@@ -428,7 +482,7 @@ impl App {
                 )
             }
         };
-        imap_conn::verify_login(&account.imap, &account.username, &secret).await?;
+        verify_imap(account.auth_type, &account.imap, &account.username, &secret).await?;
         self.core
             .db
             .with(|c| self.core.secrets.store(c, &account.id, &stored))?;
@@ -1367,14 +1421,15 @@ mod tests {
             r#"{"email":"a@b.de","displayName":"A","providerId":null,"username":"a@b.de",
                 "imap":{"host":"i","port":993,"security":"tls"},
                 "smtp":{"host":"s","port":587,"security":"start_tls"},
-                "auth":{"type":"oauth","provider":"microsoft"}}"#,
+                "auth":{"type":"oauth","provider":"microsoft","clientId":"id"}}"#,
         )
         .unwrap();
         assert_eq!(input.smtp.security, Security::StartTls);
         assert!(matches!(
             input.auth,
             NewAuth::Oauth {
-                provider: OAuthProvider::Microsoft
+                provider: OAuthProvider::Microsoft,
+                client_id: Some(_),
             }
         ));
 

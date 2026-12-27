@@ -38,7 +38,7 @@ pub async fn login_secret(core: &Core, account: &Account) -> Result<LoginSecret>
 
     let _guard = core.refresh_lock.lock().await;
     // Another connection may have refreshed while we waited for the lock.
-    let refresh_token = match core.db.with(|c| core.secrets.load(c, &account.id))? {
+    let (refresh_token, app) = match core.db.with(|c| core.secrets.load(c, &account.id))? {
         StoredSecret::Oauth {
             access_token,
             expires_at,
@@ -46,19 +46,26 @@ pub async fn login_secret(core: &Core, account: &Account) -> Result<LoginSecret>
         } if expires_at - REFRESH_MARGIN > now() => {
             return Ok(LoginSecret::XOAuth2(access_token));
         }
-        StoredSecret::Oauth { refresh_token, .. } => refresh_token,
+        StoredSecret::Oauth {
+            refresh_token, app, ..
+        } => (refresh_token, app),
         StoredSecret::Password { password } => return Ok(LoginSecret::Password(password)),
     };
 
     let provider = OAuthProvider::from_auth_type(account.auth_type)
         .ok_or_else(|| AppError::Other("OAuth secret on a password account".into()))?;
     let config = core.oauth_config();
-    let creds = config.creds(provider)?;
-    let tokens = match oauth::refresh(&core.http, provider, creds, &refresh_token).await {
+    let tokens = match oauth::refresh(&core.http, &config, provider, app.as_ref(), &refresh_token).await {
         Ok(t) => t,
-        // invalid_grant and friends: the refresh token is dead, the user has to sign in again.
-        Err(AppError::Auth(msg)) => {
-            tracing::warn!(account = %account.id, "token refresh rejected: {msg}");
+        // invalid_grant and friends: the refresh token is dead, the user has to sign in again. That
+        // sign-in also says it when the organization no longer lets the app in.
+        Err(
+            e @ (AppError::Auth(_)
+            | AppError::OrgConsent(_)
+            | AppError::OrgBlocked(_)
+            | AppError::OAuthClient(_)),
+        ) => {
+            tracing::warn!(account = %account.id, "token refresh rejected: {e}");
             return Err(AppError::AuthRequired);
         }
         Err(e) => return Err(e),
@@ -67,6 +74,7 @@ pub async fn login_secret(core: &Core, account: &Account) -> Result<LoginSecret>
         access_token: tokens.access_token.clone(),
         refresh_token: tokens.refresh_token.unwrap_or(refresh_token),
         expires_at: tokens.expires_at,
+        app,
     };
     core.db.with(|c| core.secrets.store(c, &account.id, &secret))?;
     Ok(LoginSecret::XOAuth2(tokens.access_token))
@@ -79,6 +87,7 @@ pub fn invalidate_access_token(core: &Core, account_id: &str) -> Result<()> {
         if let StoredSecret::Oauth {
             access_token,
             refresh_token,
+            app,
             ..
         } = core.secrets.load(c, account_id)?
         {
@@ -89,6 +98,7 @@ pub fn invalidate_access_token(core: &Core, account_id: &str) -> Result<()> {
                     access_token,
                     refresh_token,
                     expires_at: 0,
+                    app,
                 },
             )?;
         }

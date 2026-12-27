@@ -1,9 +1,10 @@
-import { ChevronDown, ChevronRight, Info } from "lucide-react";
+import { ChevronDown, ChevronRight, Copy, Info } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import {
   api,
   openExternal,
+  toAppError,
   type DiscoveryResult,
   type NewAccountInput,
   type OAuthProvider,
@@ -12,6 +13,7 @@ import {
   type ServerConfig,
 } from "@/lib/ipc";
 import { errorText } from "@/lib/actions";
+import { adminConsentUrl, isClientId } from "@/lib/consent";
 import { isEmail } from "@/lib/format";
 import { useMail } from "@/stores/mail";
 import { useUi } from "@/stores/ui";
@@ -83,6 +85,10 @@ export function AccountWizard() {
   const [busy, setBusy] = useState<null | "checking" | "browser">(null);
   const [error, setError] = useState<string | null>(null);
   const [oauth, setOauth] = useState<OAuthStatus | null>(null);
+  const [ownClient, setOwnClient] = useState(false);
+  const [clientId, setClientId] = useState("");
+  /** Microsoft gave no access, so the request to the IT belongs next to the error. */
+  const [needsConsent, setNeedsConsent] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -94,12 +100,16 @@ export function AccountWizard() {
     setAdvanced(false);
     setError(null);
     setBusy(null);
+    setOwnClient(false);
+    setClientId("");
+    setNeedsConsent(false);
     void api.oauthStatus().then(setOauth).catch(() => setOauth(null));
   }, [open]);
 
   useEffect(() => {
     setFound(null);
     setError(null);
+    setNeedsConsent(false);
     if (!isEmail(email)) return;
     let alive = true;
     const id = setTimeout(async () => {
@@ -129,14 +139,22 @@ export function AccountWizard() {
   const oauthConfigured = oauthProvider ? !!oauth?.[oauthProvider] : false;
   // Without a client ID, go straight to the app password where the provider allows one.
   const passwordOnly = oauthProvider !== null && oauth !== null && !oauthConfigured && !!found?.allowPassword;
+  const isMicrosoft = oauthProvider === "microsoft";
+  // Without a built-in client ID the field for an own one is the only way in.
+  const askClientId = isMicrosoft && oauth !== null && (ownClient || !oauthConfigured);
+  const oauthReady = askClientId ? isClientId(clientId) : oauthConfigured;
+  const activeClientId = askClientId ? clientId.trim() : (oauth?.microsoftClientId ?? "");
+  /** An address on the organization's own domain, not one like outlook.com. */
+  const organization = isMicrosoft && found?.source !== "provider";
   const showOAuth = oauthProvider && !usePassword && !passwordOnly;
   const appPassword = found?.authType === "app_password" || (oauthProvider !== null && !showOAuth);
 
   const submit = async (auth: NewAccountInput["auth"]) => {
     setError(null);
+    setNeedsConsent(false);
     setBusy(auth.type === "oauth" ? "browser" : "checking");
     try {
-      await api.addAccount({
+      const added = await api.addAccount({
         email: email.trim(),
         displayName: name.trim(),
         providerId: found?.providerId ?? null,
@@ -146,15 +164,30 @@ export function AccountWizard() {
         auth,
       });
       await useMail.getState().refreshAll();
-      toast(t("wizard.added", { email: email.trim() }));
+      if (added.sendingBlocked) toast(t("wizard.addedReadOnly", { email: added.email }), "error");
+      else toast(t("wizard.added", { email: added.email }));
       setOpen(false);
     } catch (e) {
-      const msg = errorText(e);
-      if (!msg.toLowerCase().includes("cancel")) setError(msg);
+      const { code } = toAppError(e);
+      if (code !== "cancelled") setError(errorText(e));
+      setNeedsConsent(code === "org_consent");
     } finally {
       setBusy(null);
     }
   };
+
+  const copyRequest = async () => {
+    const url = adminConsentUrl(email, activeClientId);
+    await navigator.clipboard.writeText(t("wizard.request", { clientId: activeClientId, url }));
+    toast(t("claude.copied"));
+  };
+
+  const requestButton = organization && isClientId(activeClientId) && (
+    <Button type="button" size="sm" className="self-start" onClick={() => void copyRequest()}>
+      <Copy size={14} />
+      {t("wizard.copyRequest")}
+    </Button>
+  );
 
   const serversValid = imap.host && imap.port && smtp.host && smtp.port;
   const canSubmitPassword = isEmail(email) && password && serversValid && !busy;
@@ -184,7 +217,8 @@ export function AccountWizard() {
         onSubmit={(e) => {
           e.preventDefault();
           if (showOAuth) {
-            if (oauthConfigured) void submit({ type: "oauth", provider: oauthProvider! });
+            if (oauthReady && !busy)
+              void submit({ type: "oauth", provider: oauthProvider!, ...(askClientId && { clientId: clientId.trim() }) });
           } else if (canSubmitPassword) void submit({ type: "password", password });
         }}
       >
@@ -203,7 +237,7 @@ export function AccountWizard() {
           <Input id="wiz-name" value={name} onChange={(e) => setName(e.target.value)} placeholder={t("wizard.namePlaceholder")} disabled={!!busy} />
         </Field>
 
-        {found && !(showOAuth && oauthConfigured) && (
+        {found && !(showOAuth && oauthConfigured && !askClientId) && (
           <div className="flex flex-col gap-3 border-t border-line pt-4">
             {!showOAuth && <div className="text-[13px] font-medium">{detected}</div>}
             {found.hint && !showOAuth && (
@@ -228,7 +262,31 @@ export function AccountWizard() {
               </div>
             )}
 
-            {showOAuth ? (
+            {showOAuth && askClientId ? (
+              <>
+                {!oauthConfigured && <div className="text-[13px] text-muted">{t("wizard.clientIdNeeded")}</div>}
+                <Field label={t("wizard.clientId")} htmlFor="wiz-client-id">
+                  <Input
+                    id="wiz-client-id"
+                    className="font-mono"
+                    value={clientId}
+                    onChange={(e) => setClientId(e.target.value)}
+                    spellCheck={false}
+                    disabled={!!busy}
+                  />
+                </Field>
+                {clientId.trim() && !isClientId(clientId) && (
+                  <div className="-mt-1.5 text-[13px] text-muted">{t("wizard.clientIdInvalid")}</div>
+                )}
+                <button
+                  type="button"
+                  className="self-start text-[13px] text-accent hover:underline"
+                  onClick={() => openExternal(SETUP_GUIDE_URL)}
+                >
+                  {t("wizard.setupGuide")}
+                </button>
+              </>
+            ) : showOAuth ? (
               <div className="rounded-md border border-line bg-bg p-2.5 text-[13px] text-muted">
                 {t("wizard.oauthMissing", { provider: providerLabel })}{" "}
                 <button type="button" className="text-accent hover:underline" onClick={() => openExternal(SETUP_GUIDE_URL)}>
@@ -274,9 +332,14 @@ export function AccountWizard() {
           </div>
         )}
 
-        {error && <div className="rounded-md border border-danger/40 p-2.5 text-[13px] text-danger">{error}</div>}
+        {error && (
+          <div className="flex flex-col gap-2 rounded-md border border-danger/40 p-2.5 text-[13px] text-danger">
+            {error}
+            {needsConsent && requestButton}
+          </div>
+        )}
 
-        <Button type="submit" variant="primary" disabled={showOAuth ? !oauthConfigured || !!busy : !canSubmitPassword}>
+        <Button type="submit" variant="primary" disabled={showOAuth ? !oauthReady || !!busy : !canSubmitPassword}>
           {(busy || discovering) && <Spinner className="size-3.5 border-white/40 border-t-white" />}
           {showOAuth
             ? oauthProvider === "google"
@@ -291,6 +354,17 @@ export function AccountWizard() {
               {t("common.cancel")}
             </Button>
           </div>
+        )}
+        {busy === "browser" && organization && (
+          <div className="flex flex-col gap-2 rounded-md border border-line bg-bg p-2.5 text-[13px] text-muted">
+            {t("wizard.orgWaiting")}
+            {requestButton}
+          </div>
+        )}
+        {!busy && isMicrosoft && oauthConfigured && !ownClient && (
+          <button type="button" className="-mt-1 self-start text-[13px] text-muted hover:text-fg" onClick={() => setOwnClient(true)}>
+            {t("wizard.useClientId")}
+          </button>
         )}
       </form>
     </Dialog>

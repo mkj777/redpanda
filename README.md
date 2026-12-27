@@ -34,7 +34,7 @@ pnpm tauri dev           # run with hot reload
 bash scripts/check.sh    # build, types and tests, on Windows in Git Bash
 ```
 
-Self-built binaries don't include the Google and Microsoft client IDs, see [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md).
+Self-built binaries don't include the Google and Microsoft client IDs; a Microsoft one can be entered when adding an account, see [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md).
 
 ## Build
 
