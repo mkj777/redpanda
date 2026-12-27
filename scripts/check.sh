@@ -4,7 +4,8 @@
 #   rust      format, clippy, tests
 #   web       website types, build, Playwright, Lighthouse, copy
 #   docs      only the copy check; needs nothing but node
-# Without an argument all parts run. The exit status is 1 when a check fails and 2 when a tool is missing.
+# Without an argument all parts but web run, and all copy is checked; web needs its own packages and
+# Chromium, so it only runs by name. The exit status is 1 when a check fails and 2 when a tool is missing.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
 
@@ -14,7 +15,7 @@ need() { command -v "$1" > /dev/null 2>&1 || die "$1 is missing: $2"; }
 [ $# -le 1 ] || die "usage: scripts/check.sh [frontend|rust|web|docs]"
 copy="" frontend=false rust=false web=false
 case "${1:-}" in
-  "") copy=all frontend=true rust=true web=true ;;
+  "") copy=all frontend=true rust=true ;;
   frontend) copy=app frontend=true ;;
   rust) rust=true ;;
   web) copy=web web=true ;;
