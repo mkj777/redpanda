@@ -59,14 +59,29 @@ const TABLE_TAGS: &[&str] = &["caption", "table", "tbody", "td", "tfoot", "th", 
 const MAX_WALK: usize = 256;
 /// Style rules looked at per mail.
 const MAX_RULES: usize = 2000;
+/// Work spent on matching style rules per mail. A mail that needs more is crafted to be slow.
+const MATCH_BUDGET: usize = 50_000_000;
 
 /// HTML with nothing but the visible text, `<br>` where a new line starts, and entities.
 pub fn visible_html(html: &str) -> String {
-    let rules = style_rules(html);
+    let mut budget = MATCH_BUDGET;
+    let out = render(html, &style_rules(html), &mut budget);
+    if budget > 0 {
+        return out;
+    }
+    // Half applied style sheets could hide what a later rule shows, so none of them counts.
+    render(html, &[], &mut budget)
+}
+
+/// [`visible_html`] with these rules. Stops early once `budget` is used up.
+fn render(html: &str, rules: &[Rule], budget: &mut usize) -> String {
     let mut out = String::with_capacity(html.len() / 2);
     let mut open: Vec<Element> = Vec::new();
     let mut scan = Scanner::new(html);
     while let Some((text, markup)) = scan.next() {
+        if *budget == 0 && !rules.is_empty() {
+            break;
+        }
         if open.last().is_none_or(|e| !e.unseen()) {
             push_text(&mut out, text);
         }
@@ -78,7 +93,7 @@ pub fn visible_html(html: &str) -> String {
                     out.push_str("<br>");
                 }
                 if !VOID_TAGS.contains(&name.as_ref()) {
-                    let element = Element::new(name, attrs, block, &open, &rules);
+                    let element = Element::new(name, attrs, block, &open, rules, budget);
                     open.push(element);
                 }
             }
@@ -126,6 +141,7 @@ impl<'a> Element<'a> {
         block: bool,
         open: &[Element<'a>],
         rules: &[Rule],
+        budget: &mut usize,
     ) -> Element<'a> {
         let (mut class, mut id, mut inline) = ("", "", "");
         attributes(attrs, |key, value| {
@@ -156,7 +172,7 @@ impl<'a> Element<'a> {
         }
         let mut style = Style::default();
         for (order, rule) in rules.iter().enumerate() {
-            if rule.matches(&element, open) {
+            if rule.matches(&element, open, budget) {
                 for d in &rule.declarations {
                     style.set(d, rule.specificity, order);
                 }
@@ -169,23 +185,20 @@ impl<'a> Element<'a> {
         let on = |p| style.get(p) == Some(true);
         // Cells grow with their content, and an inline element has no height of its own.
         let boxed = if block {
-            !TABLE_TAGS.contains(&element.name.as_ref())
+            !TABLE_TAGS.contains(&element.name.as_ref()) && style.get(Property::Boxed) != Some(false)
         } else {
-            style.get(Property::Display) == Some(false)
+            on(Property::Boxed)
         };
+        // A minimum wins over a height or width of zero.
+        let flat =
+            |sizes: [Property; 2], minimum| style.get(minimum) != Some(false) && sizes.into_iter().any(on);
         element.gone = on(Property::Display)
             || on(Property::Opacity)
             || matches!(element.name.as_ref(), "template" | "noscript" | "svg" | "math")
             || boxed
                 && on(Property::Overflow)
-                && [
-                    Property::Height,
-                    Property::MaxHeight,
-                    Property::Width,
-                    Property::MaxWidth,
-                ]
-                .into_iter()
-                .any(on);
+                && (flat([Property::Height, Property::MaxHeight], Property::MinHeight)
+                    || flat([Property::Width, Property::MaxWidth], Property::MinWidth));
         element
     }
 
@@ -194,9 +207,7 @@ impl<'a> Element<'a> {
     }
 
     fn has_class(&self, class: &str) -> bool {
-        self.class
-            .split_ascii_whitespace()
-            .any(|c| c.eq_ignore_ascii_case(class))
+        self.class.split_ascii_whitespace().any(|c| c == class)
     }
 }
 
@@ -438,6 +449,10 @@ enum Property {
     MaxHeight,
     Width,
     MaxWidth,
+    MinHeight,
+    MinWidth,
+    /// From `display`: whether the element is a box, which `inline` is not.
+    Boxed,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -453,7 +468,7 @@ const INLINE: u32 = 1 << 12;
 
 /// What applies to one element, each with its weight.
 #[derive(Default)]
-struct Style([Option<(u32, bool)>; 10]);
+struct Style([Option<(u32, bool)>; 13]);
 
 impl Style {
     fn set(&mut self, d: &Declaration, specificity: u32, order: usize) {
@@ -514,6 +529,15 @@ fn declarations(css: &str, mut found: impl FnMut(Declaration)) {
             "max-height" => (Property::MaxHeight, Some(small(1.0) == Some(true))),
             "width" => (Property::Width, Some(small(1.0) == Some(true))),
             "max-width" => (Property::MaxWidth, Some(small(1.0) == Some(true))),
+            // Here `false` says that a minimum is set.
+            "min-height" => (
+                Property::MinHeight,
+                Some(value == "auto" || small(1.0) == Some(true)),
+            ),
+            "min-width" => (
+                Property::MinWidth,
+                Some(value == "auto" || small(1.0) == Some(true)),
+            ),
             _ => continue,
         };
         if let Some(hides) = hides {
@@ -522,6 +546,13 @@ fn declarations(css: &str, mut found: impl FnMut(Declaration)) {
                 hides,
                 important,
             });
+            if property == Property::Display {
+                found(Declaration {
+                    property: Property::Boxed,
+                    hides: value != "inline",
+                    important,
+                });
+            }
         }
     }
 }
@@ -559,7 +590,13 @@ fn is_transparent(value: &str) -> bool {
     value == "transparent"
         || value
             .strip_prefix("rgba(")
-            .and_then(|v| v.trim_end_matches(')').rsplit([',', '/']).next())
+            .and_then(|v| {
+                // Without a fourth part there is no alpha, only the three colors.
+                let v = v.trim_end_matches(')');
+                v.split_once('/')
+                    .map(|(_, alpha)| alpha)
+                    .or_else(|| v.split(',').nth(3))
+            })
             .is_some_and(|alpha| alpha.trim().parse::<f32>().is_ok_and(|a| a < 0.01))
 }
 
@@ -602,8 +639,12 @@ impl Compound {
         Some(compound)
     }
 
-    fn matches(&self, e: &Element) -> bool {
-        (self.tag.is_empty() || self.tag == e.name)
+    fn matches(&self, e: &Element, budget: &mut usize) -> bool {
+        // Each class of the selector is searched in the whole class attribute.
+        let cost = 1 + self.classes.len() * (1 + e.class.len() / 8);
+        *budget = budget.saturating_sub(cost);
+        *budget > 0
+            && (self.tag.is_empty() || self.tag == e.name)
             && (self.id.is_empty() || self.id == e.id)
             && self.classes.iter().all(|c| e.has_class(c))
     }
@@ -617,15 +658,15 @@ struct Rule {
 }
 
 impl Rule {
-    fn matches(&self, element: &Element, open: &[Element]) -> bool {
+    fn matches(&self, element: &Element, open: &[Element], budget: &mut usize) -> bool {
         let Some((last, above)) = self.selector.split_last() else {
             return false;
         };
-        if !last.matches(element) {
+        if !last.matches(element, budget) {
             return false;
         }
         let mut parents = open.iter().rev().take(MAX_WALK);
-        above.iter().rev().all(|c| parents.any(|p| c.matches(p)))
+        above.iter().rev().all(|c| parents.any(|p| c.matches(p, budget)))
     }
 }
 
@@ -696,28 +737,31 @@ fn parse_css(css: &str, rules: &mut Vec<Rule>) {
         rest = body.get(end + 1..).unwrap_or_default();
         if let Some(at) = prelude.strip_prefix('@') {
             // Rules for phones, printers or dark screens say nothing about this one.
-            if at
-                .get(..5)
-                .is_some_and(|w| w.eq_ignore_ascii_case("media") && is_for_every_screen(&at[5..]))
-            {
-                parse_flat(block, rules);
+            if at.get(..5).is_some_and(|w| w.eq_ignore_ascii_case("media")) {
+                let media = at[5..].to_ascii_lowercase();
+                if is_for_every_screen(&media) {
+                    parse_flat(block, false, rules);
+                } else if media.contains("min-width") && !media.contains("print") {
+                    // May well apply to a wide reading pane, so what it shows is taken.
+                    parse_flat(block, true, rules);
+                }
             }
             continue;
         }
-        add_rule(prelude, block, rules);
+        add_rule(prelude, block, false, rules);
     }
 }
 
 /// Rules inside `@media`, which hold no further blocks that matter here.
-fn parse_flat(css: &str, rules: &mut Vec<Rule>) {
+fn parse_flat(css: &str, only_showing: bool, rules: &mut Vec<Rule>) {
     for rule in css.split('}') {
         if let Some((prelude, block)) = rule.split_once('{') {
-            add_rule(prelude.trim(), block, rules);
+            add_rule(prelude.trim(), block, only_showing, rules);
         }
     }
 }
 
-fn add_rule(prelude: &str, block: &str, rules: &mut Vec<Rule>) {
+fn add_rule(prelude: &str, block: &str, only_showing: bool, rules: &mut Vec<Rule>) {
     let mut all = Vec::new();
     declarations(block, |d| all.push(d));
     if all.is_empty() {
@@ -730,7 +774,7 @@ fn add_rule(prelude: &str, block: &str, rules: &mut Vec<Rule>) {
         let spaced = selector.replace(['>', '+', '~'], " ");
         let parts: Option<Vec<Compound>> = spaced.split_whitespace().map(Compound::parse).collect();
         // `.a > .b` is taken for `.a .b` only when it shows something, in doubt text is seen.
-        let exact = parts.is_some() && !selector.contains(['>', '+', '~']);
+        let exact = !only_showing && parts.is_some() && !selector.contains(['>', '+', '~']);
         let selector = match parts {
             Some(parts) => parts,
             // Of a selector that is not understood, the last part has to do.
@@ -812,6 +856,10 @@ mod tests {
             "font-size:small",
             "color:#fff",
             "color:rgba(0,0,0,0.87)",
+            "color:rgba(0,0,0)",
+            "width:0;min-width:100%;overflow:hidden",
+            "height:0;min-height:100px;overflow:hidden",
+            "display:inline;max-height:0;overflow:hidden",
             "background:url(data:image/png;base64,display:none)",
         ] {
             sees(&format!("<div style=\"{style}\">Hello</div>"), "Hello");
@@ -823,6 +871,10 @@ mod tests {
         );
         sees(
             "<span style=\"max-height:0;overflow:hidden\">Hello</span>",
+            "Hello",
+        );
+        sees(
+            "<span style=\"display:inline;max-height:0;overflow:hidden\">Hello</span>",
             "Hello",
         );
     }
@@ -855,7 +907,7 @@ mod tests {
     #[test]
     fn style_sheets_hide_text_too() {
         let mail = |css: &str| {
-            format!("<html><head><style type=\"text/css\">{css}</style></head><body class=\"b\"><div class=\"a Pre\" id=\"p\">4711</div>Hello</body></html>")
+            format!("<html><head><style type=\"text/css\">{css}</style></head><body class=\"b\"><div class=\"a pre\" id=\"p\">4711</div>Hello</body></html>")
         };
         for css in [
             ".pre{display:none}",
@@ -874,6 +926,8 @@ mod tests {
             "@media only screen and (max-width:600px){.x{color:red} .pre{display:none}}",
             "@media print{.pre{display:none}}",
             ".c .pre{display:none}",
+            ".Pre{display:none}",
+            ".pre{display:none} @media (min-width:480px){.pre{display:block!important}}",
             ".c > .pre{display:none}",
             ".pre:hover{display:none}",
             ".pre{display:none} .pre{display:block}",
@@ -970,5 +1024,13 @@ mod tests {
         // Deep and broken markup ends in reasonable time.
         let deep = "<i class=x>".repeat(20_000) + &"</b>".repeat(20_000) + "One";
         sees(&deep, "One");
+        // Too much to match, so the style sheets are left aside.
+        let costly = format!(
+            "<style>.h{{display:none}}{}</style><p class=h>One</p>{}{}",
+            "i .z .x{color:red}".repeat(1999),
+            "<i>".repeat(300),
+            "<i class=x></i>".repeat(20_000),
+        );
+        sees(&costly, "One");
     }
 }

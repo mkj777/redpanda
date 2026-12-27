@@ -201,18 +201,17 @@ impl App {
             after = last;
         }
         let mut after = 0;
-        loop {
-            let batch = db.read(|c| queries::preview_sources(c, after, 500))?;
-            let Some(last) = batch.last() else { break };
-            after = last.0;
-            db.with_low_priority(|c| {
-                let tx = c.transaction()?;
-                for (id, preview) in &batch {
-                    queries::set_preview(&tx, *id, &mime::parse::clean_preview(preview))?;
-                }
-                tx.commit()?;
-                Ok(())
-            })?;
+        // Read and written in one go, so a text loaded in between keeps its new preview.
+        while let Some(last) = db.with_low_priority(|c| {
+            let tx = c.transaction()?;
+            let batch = queries::preview_sources(&tx, after, 500)?;
+            for (id, preview) in &batch {
+                queries::set_preview(&tx, *id, &mime::parse::clean_preview(preview))?;
+            }
+            tx.commit()?;
+            Ok(batch.last().map(|(id, _)| *id))
+        })? {
+            after = last;
         }
         db.with(|c| queries::set_setting(c, SETTING_PREVIEW_VERSION, PREVIEW_VERSION))?;
         self.core.mail_changed("", None);
