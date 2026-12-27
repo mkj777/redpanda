@@ -10,7 +10,7 @@ mod server;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mailbox::{ANSWERED, FLAGGED, SEEN};
 use redpanda_lib::accounts::oauth::OAuthConfig;
@@ -254,14 +254,22 @@ impl Setup {
         panic!("the sync did not end");
     }
 
+    /// Waits as long as it goes on: a slow computer takes a while for the texts, with every other
+    /// test beside it.
     async fn texts_loaded(&self) {
-        for _ in 0..400 {
-            if self.count("SELECT COUNT(*) FROM messages WHERE text_state = 0") == 0 {
-                return;
-            }
+        let missing = || self.count("SELECT COUNT(*) FROM messages WHERE text_state = 0");
+        let (mut left, mut since) = (missing(), Instant::now());
+        while left > 0 {
+            assert!(
+                since.elapsed() < Duration::from_secs(20),
+                "{left} texts did not load"
+            );
             tokio::time::sleep(Duration::from_millis(50)).await;
+            let now = missing();
+            if now != left {
+                (left, since) = (now, Instant::now());
+            }
         }
-        panic!("the texts did not load");
     }
 }
 
