@@ -4,7 +4,7 @@ import { ActionIcon } from "./ActionIcon";
 const scrollKeys = new Set(["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " ", "Tab", "Escape"]);
 const inboxScrollDuration = 1100;
 
-export function Hero({ download }: { download: ReactNode }) {
+export function Hero({ actions }: { actions: ReactNode }) {
   const activeScroll = useRef<AbortController | null>(null);
 
   useEffect(() => () => activeScroll.current?.abort(), []);
@@ -53,7 +53,7 @@ export function Hero({ download }: { download: ReactNode }) {
   }
 
   return (
-    <section className="hero" aria-labelledby="hero-title">
+    <section className="hero" id="top" aria-labelledby="hero-title">
       <div className="hero-art" aria-hidden="true">
         <picture className="hero-photo">
           <source media="(max-width: 700px) and (orientation: portrait)" srcSet="/dusk-portrait.webp" />
@@ -65,7 +65,9 @@ export function Hero({ download }: { download: ReactNode }) {
         <img className="hero-icon" src="/icon.svg" width={112} height={112} alt="" />
         <h1 id="hero-title">redpanda</h1>
         <p>A quiet mail client for all your accounts.</p>
-        {download}
+        <div className="hero-actions" role="group" aria-label="Download and source">
+          {actions}
+        </div>
       </div>
       <a className="hero-next text-link icon-control" href="#inbox" onClick={exploreInbox}>
         Explore the inbox <ActionIcon name="inbox" />

@@ -47,8 +47,18 @@ test.describe("first impression", () => {
     await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
     await expect(page).toHaveTitle(/redpanda/i);
     await expect(page.locator("main")).toContainText(/mail/i);
-    await expect(page.getByTestId("download")).toBeInViewport({ ratio: 1 });
-    await expect(page.getByRole("navigation", { name: "Main navigation" }).getByRole("link", { name: /download/i })).toHaveCount(0);
+    const actions = page.getByRole("group", { name: "Download and source" });
+    await expect(actions.getByTestId("download")).toBeInViewport({ ratio: 1 });
+    await expect(actions.getByRole("link", { name: "GitHub" })).toHaveAttribute("href", REPO);
+  });
+
+  test("keeps the download button color while its icon animates", async ({ page }) => {
+    await open(page);
+    const download = page.getByTestId("download");
+    const before = await download.evaluate((el) => getComputedStyle(el).backgroundColor);
+    await download.hover();
+    await expect(download.locator(".download-letter")).toHaveCSS("opacity", "1");
+    await expect(download).toHaveCSS("background-color", before);
   });
 
   test("is found and shared well", async ({ page, request, baseURL }) => {

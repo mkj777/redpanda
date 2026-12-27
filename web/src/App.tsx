@@ -64,18 +64,17 @@ export function App() {
   return (
     <>
       <a className="skip-link" href="#main">Skip to content</a>
-      <header className="shell site-header flex items-center justify-between" id="top">
-        <Brand />
-        <nav aria-label="Main navigation">
-          <a className="text-link" href={REPO}><GitHubMark /> GitHub</a>
-        </nav>
-      </header>
       <main id="main">
         <Hero
-          download={
-            <a className="primary-link icon-control inline-flex items-center gap-2" href={mainHref} data-testid="download">
-              {mainLabel}<ActionIcon name="download" />
-            </a>
+          actions={
+            <>
+              <a className="primary-link icon-control inline-flex items-center gap-2" href={mainHref} data-testid="download">
+                {mainLabel}<ActionIcon name="download" />
+              </a>
+              <a className="hero-source" href={REPO} aria-label="GitHub">
+                <GitHubMark /> <span className="hero-source-label">GitHub</span>
+              </a>
+            </>
           }
         />
         <ProductPreview />
