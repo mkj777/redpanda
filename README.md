@@ -2,7 +2,7 @@
 
 # redpanda
 
-A minimal mail client that puts Gmail, Outlook/Microsoft 365 and any IMAP mailbox in one quiet window.
+A minimal mail client that puts Gmail, Outlook/Microsoft 365 and any IMAP mailbox in one quiet window. Also known as Red Panda Mail: [redpandamail.app](https://www.redpandamail.app)
 
 <p align="center"><img src="docs/screenshot.png" width="860" alt="redpanda with sample mail, half in light and half in dark mode"></p>
 
@@ -17,7 +17,7 @@ A minimal mail client that puts Gmail, Outlook/Microsoft 365 and any IMAP mailbo
 
 ## Installation
 
-Download the installer from [Releases](https://github.com/mkj777/redpanda/releases).
+Download the installer from [redpandamail.app](https://www.redpandamail.app) or [Releases](https://github.com/mkj777/redpanda/releases).
 
 - **macOS** 11 or newer, Apple Silicon and Intel: open `redpanda_x.y.z_universal.dmg` and drag redpanda to Applications. Start it from there so it can update itself.
 - **Windows** 10 or 11: run `redpanda_x.y.z_x64-setup.exe`. It isn't code-signed yet, so SmartScreen may warn: choose **More info**, then **Run anyway**.
