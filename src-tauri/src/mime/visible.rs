@@ -365,9 +365,7 @@ impl<'a> Scanner<'a> {
                     last = b;
                 }
             }
-            if quote.is_none() {
-                return None;
-            }
+            quote?;
             self.quotes = false;
         }
         rest.find('>').map(|i| from + i)
