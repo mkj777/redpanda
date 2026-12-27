@@ -67,7 +67,7 @@ Compare two builds one after the other on the same computer. `--only open,search
 
 ## Tests
 
-The download site is under `web/`. From the repository root, install its dependencies and run the same checks as CI:
+The download site is under `web/`. CI runs the checks when a pull request is ready for review. From the repository root, install the site dependencies or run the checks locally:
 
 ```sh
 pnpm --dir web install --frozen-lockfile
