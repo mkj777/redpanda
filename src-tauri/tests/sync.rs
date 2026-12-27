@@ -225,7 +225,8 @@ impl Setup {
     }
 
     async fn texts_loaded(&self) {
-        for _ in 0..400 {
+        // Only there to notice a standstill: a debug build on a busy computer takes 20 seconds.
+        for _ in 0..1200 {
             if self.count("SELECT COUNT(*) FROM messages WHERE text_state = 0") == 0 {
                 return;
             }
