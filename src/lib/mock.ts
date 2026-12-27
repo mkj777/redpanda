@@ -45,17 +45,17 @@ const accounts: Account[] = [
     color: "#c2410c",
     sentSavedByServer: true,
     isGmail: true,
-    aliases: [{ name: "Lena Berger Fotografie", email: "hallo@berger-fotografie.de" }],
+    aliases: [{ name: "Lena Berger Photography", email: "hello@berger-photo.example" }],
     status: "idle",
     statusError: null,
   },
   {
     id: "acc-work",
-    email: "l.berger@nordlicht-studio.de",
+    email: "l.berger@northlight.example",
     displayName: "Lena Berger",
     provider: "microsoft",
     authType: "oauth_microsoft",
-    username: "l.berger@nordlicht-studio.de",
+    username: "l.berger@northlight.example",
     imap: { host: "outlook.office365.com", port: 993, security: "tls" },
     smtp: { host: "smtp.office365.com", port: 587, security: "start_tls" },
     color: "#2563eb",
@@ -67,11 +67,11 @@ const accounts: Account[] = [
   },
   {
     id: "acc-gmx",
-    email: "lena.b@gmx.de",
+    email: "lena.b@gmx.com",
     displayName: "Lena",
     provider: "gmx",
     authType: "password",
-    username: "lena.b@gmx.de",
+    username: "lena.b@gmx.com",
     imap: { host: "imap.gmx.net", port: 993, security: "tls" },
     smtp: { host: "mail.gmx.net", port: 587, security: "start_tls" },
     color: "#059669",
@@ -98,9 +98,9 @@ for (const a of accounts) {
   addFolder(a.id, a.isGmail ? "[Gmail]/Spam" : "Junk", a.isGmail ? "Spam" : "Junk", "junk");
   addFolder(a.id, a.isGmail ? "[Gmail]/Trash" : "Trash", "Trash", "trash");
 }
-addFolder("acc-gmail", "Reisen", "Reisen", "other");
-addFolder("acc-work", "Projekte", "Projekte", "other");
-addFolder("acc-work", "Projekte/Kunden", "Kunden", "other", 1);
+addFolder("acc-gmail", "Travel", "Travel", "other");
+addFolder("acc-work", "Projects", "Projects", "other");
+addFolder("acc-work", "Projects/Clients", "Clients", "other", 1);
 
 const folderOf = (accountId: string, role: FolderRole) =>
   folders.find((f) => f.accountId === accountId && f.role === role)!;
@@ -160,40 +160,40 @@ function add(
   });
 }
 
-/** Newsletter senders and how they can be left. Frischfrei's one-click fails, to show the fallback. */
+/** Newsletter senders and how they can be left. Greenbox's one-click fails, to show the fallback. */
 const lists: Record<string, { from: Address; info: Omit<UnsubscribeInfo, "unsubscribedAt"> }> = {
   lumen: {
     from: addr("Lumen Mode", "news@lumen-mode.example"),
     info: { method: "one_click", target: "lumen-mode.example", hasPage: true },
   },
-  frischfrei: {
-    from: addr("Frischfrei Kochbox", "hallo@frischfrei.example"),
-    info: { method: "one_click", target: "frischfrei.example", hasPage: true },
+  greenbox: {
+    from: addr("Greenbox Kitchen", "hello@greenbox.example"),
+    info: { method: "one_click", target: "greenbox.example", hasPage: true },
   },
   fernweh: {
-    from: addr("Fernweh Reisen", "angebote@fernweh.example"),
-    info: { method: "web", target: "fernweh.example", hasPage: true },
+    from: addr("Faraway Travel", "offers@faraway.example"),
+    info: { method: "web", target: "faraway.example", hasPage: true },
   },
   konzerthaus: {
-    from: addr("Konzerthaus am Hafen", "programm@konzerthaus.example"),
-    info: { method: "mail", target: "abmelden@konzerthaus.example", hasPage: false },
+    from: addr("Harbour Concert Hall", "programme@concerthall.example"),
+    info: { method: "mail", target: "leave@concerthall.example", hasPage: false },
   },
   buecherhalle: {
-    from: addr("Bücherhalle", "newsletter@buecherhalle.example"),
-    info: { method: "mail", target: "newsletter-ende@buecherhalle.example", hasPage: true },
+    from: addr("City Library", "newsletter@library.example"),
+    info: { method: "mail", target: "unsubscribe@library.example", hasPage: true },
   },
   moebel: {
-    from: addr("Möbelhaus Nord", "service@moebelhaus-nord.example"),
-    info: { method: "web", target: "moebelhaus-nord.example", hasPage: true },
+    from: addr("Oak & Pine Furniture", "service@oakandpine.example"),
+    info: { method: "web", target: "oakandpine.example", hasPage: true },
   },
   gewinn: {
-    from: addr("Gewinnspiel Zentrale", "deals@gewinn.example"),
-    info: { method: "one_click", target: "gewinn.example", hasPage: true },
+    from: addr("Prize Central", "deals@prizes.example"),
+    info: { method: "one_click", target: "prizes.example", hasPage: true },
   },
 };
 
 /** Unsubscribed senders by `accountId:email`, with the time. */
-const unsubscribed = new Map<string, number>([["acc-gmail:programm@konzerthaus.example", now - 20 * day]]);
+const unsubscribed = new Map<string, number>([["acc-gmail:programme@concerthall.example", now - 20 * day]]);
 const senderKey = (accountId: string, from: Address) => `${accountId}:${from.email.toLowerCase()}`;
 
 function newsletter(
@@ -205,7 +205,7 @@ function newsletter(
   opts: Partial<MockMessage> = {},
 ) {
   const { from, info } = lists[list];
-  const html = `<div style="font-family:Arial,sans-serif;max-width:600px;margin:auto"><h2 style="font-weight:600">${subject}</h2><p>${text}</p><p style="color:#888;font-size:12px">Du bekommst diese E-Mail, weil du den Newsletter abonniert hast.</p></div>`;
+  const html = `<div style="font-family:Arial,sans-serif;max-width:600px;margin:auto"><h2 style="font-weight:600">${subject}</h2><p>${text}</p><p style="color:#888;font-size:12px">You get this email because you subscribed to the newsletter.</p></div>`;
   add(accountId, "inbox", from, subject, ageSeconds, { html }, {
     seen: ageSeconds > 6 * hour,
     unsubscribe: { ...info, unsubscribedAt: null },
@@ -216,16 +216,16 @@ function newsletter(
 add(
   "acc-work",
   "inbox",
-  addr("Jonas Weber", "jonas.weber@nordlicht-studio.de"),
-  "Freigabe Entwurf Startseite",
+  addr("Jonas Weber", "jonas.weber@northlight.example"),
+  "Homepage draft for review",
   25 * 60,
   {
-    text: "Hallo Lena,\n\nder zweite Entwurf der Startseite liegt im geteilten Ordner. Kannst du bis Donnerstag drauf schauen? Vor allem die Navigation und die Bildauswahl im oberen Bereich.\n\nDanke dir!\nJonas\n\nhttps://example.org/entwurf-v2",
+    text: "Hi Lena,\n\nthe second draft of the homepage is in the shared folder. Could you take a look by Thursday? Mostly the navigation and the choice of photos at the top.\n\nThank you!\nJonas\n\nhttps://example.org/draft-v2",
   },
   {
     hasAttachments: true,
     attachments: [
-      { index: 0, filename: "Startseite_v2.pdf", mimeType: "application/pdf", size: 2_481_331, inline: false },
+      { index: 0, filename: "Homepage_v2.pdf", mimeType: "application/pdf", size: 2_481_331, inline: false },
       { index: 1, filename: "Moodboard.png", mimeType: "image/png", size: 784_210, inline: false },
     ],
     threadKey: "home",
@@ -234,11 +234,11 @@ add(
 add(
   "acc-gmail",
   "inbox",
-  addr("Deutsche Bahn", "noreply@bahn.example"),
-  "Ihre Reservierung: Hamburg Hbf nach München Hbf",
+  addr("Nordic Rail", "noreply@rail.example"),
+  "Your booking: Hamburg to Copenhagen",
   2 * hour,
   {
-    html: `<table width="100%" cellpadding="0" cellspacing="0" style="font-family:Arial,sans-serif;background:#f4f4f4"><tr><td align="center" style="padding:24px"><table width="560" style="background:#ffffff;border-radius:4px"><tr><td style="padding:24px"><img src="https://tracker.example/pixel.gif" width="1" height="1"><h2 style="margin:0 0 12px;color:#ec0016">Ihre Reservierung</h2><p style="color:#333">Fahrt am <b>Freitag, 17.10.</b> um 09:04 Uhr</p><table style="width:100%;border-collapse:collapse;margin-top:12px"><tr><td style="padding:8px;border-bottom:1px solid #ddd">Hamburg Hbf</td><td style="padding:8px;border-bottom:1px solid #ddd;text-align:right">09:04</td></tr><tr><td style="padding:8px">München Hbf</td><td style="padding:8px;text-align:right">15:21</td></tr></table><p style="margin-top:16px"><a href="https://example.org/buchung" style="color:#ec0016">Buchung anzeigen</a></p></td></tr></table></td></tr></table>`,
+    html: `<table width="100%" cellpadding="0" cellspacing="0" style="font-family:Arial,sans-serif;background:#f4f4f4"><tr><td align="center" style="padding:24px"><table width="560" style="background:#ffffff;border-radius:4px"><tr><td style="padding:24px"><img src="https://tracker.example/pixel.gif" width="1" height="1"><h2 style="margin:0 0 12px;color:#ec0016">Your booking</h2><p style="color:#333">Departs <b>Friday</b> at 09:04</p><table style="width:100%;border-collapse:collapse;margin-top:12px"><tr><td style="padding:8px;border-bottom:1px solid #ddd">Hamburg</td><td style="padding:8px;border-bottom:1px solid #ddd;text-align:right">09:04</td></tr><tr><td style="padding:8px">Copenhagen</td><td style="padding:8px;text-align:right">13:44</td></tr></table><p style="margin-top:16px"><a href="https://example.org/booking" style="color:#ec0016">View booking</a></p></td></tr></table></td></tr></table>`,
   },
   { hasRemoteContent: true },
 );
@@ -246,10 +246,10 @@ add(
   "acc-gmail",
   "inbox",
   addr("Mara Lindqvist", "mara.lindqvist@example.com"),
-  "Re: Wochenende in Kopenhagen",
+  "Re: Weekend in Copenhagen",
   5 * hour,
   {
-    text: "Klingt super! Ich hab mal nach Unterkünften in Vesterbro geschaut, die Wohnung mit dem Balkon wäre noch frei. Soll ich direkt buchen?\n\nMara\n\n> Am 14.10. schrieb Lena:\n> Wie wäre es mit dem ersten Novemberwochenende?",
+    text: "Sounds great! I looked at places in Vesterbro, and the flat with the balcony is still free. Shall I book it?\n\nMara\n\n> Lena wrote:\n> How about the first weekend of next month?",
   },
   { threadKey: "cph", threadCount: 3, flagged: true },
 );
@@ -257,18 +257,18 @@ add(
   "acc-gmail",
   "inbox",
   addr("Jana Peters", "jana@elbwerk.example"),
-  "Anfrage: Fotos für unseren Messestand",
+  "Photos for our trade fair stand",
   6 * hour,
   {
-    text: "Hallo Frau Berger,\n\nwir suchen jemanden für Produktfotos zu unserem Messestand im November. Hätten Sie Ende Oktober Zeit für ein Vorgespräch?\n\nViele Grüße\nJana Peters",
+    text: "Hello Lena,\n\nwe are looking for someone to take product photos for our next trade fair. Would you have time for a short call this week?\n\nBest regards\nJana Peters",
   },
-  { to: [addr("Lena Berger Fotografie", "hallo@berger-fotografie.de")] },
+  { to: [addr("Lena Berger Photography", "hello@berger-photo.example")] },
 );
 add(
   "acc-work",
   "inbox",
   addr("GitHub", "notifications@github.example"),
-  "[nordlicht/website] Pull request #214: Fix image lazy loading",
+  "[northlight/website] Pull request #214: Fix image lazy loading",
   7 * hour,
   { text: "@jweber requested your review on this pull request.\n\nFixes the layout shift on the project pages." },
   { seen: true },
@@ -276,52 +276,52 @@ add(
 add(
   "acc-gmx",
   "inbox",
-  addr("Stadtwerke", "service@stadtwerke.example"),
-  "Ihre Jahresabrechnung 2026",
+  addr("City Utilities", "service@utilities.example"),
+  "Your annual statement 2026",
   1 * day + 3 * hour,
-  { text: "Sehr geehrte Frau Berger,\n\nanbei erhalten Sie Ihre Jahresabrechnung. Der neue Abschlag beträgt ab November 64 Euro." },
+  { text: "Dear Ms Berger,\n\nplease find your annual statement attached. Your new monthly payment is 64 euros." },
   {
     seen: true,
     hasAttachments: true,
-    attachments: [{ index: 0, filename: "Abrechnung_2026.pdf", mimeType: "application/pdf", size: 312_004, inline: false }],
+    attachments: [{ index: 0, filename: "Statement_2026.pdf", mimeType: "application/pdf", size: 312_004, inline: false }],
   },
 );
 add(
   "acc-work",
   "inbox",
-  addr("Pia Hoffmann", "pia.hoffmann@kunde.example"),
-  "Termin nächste Woche",
+  addr("Pia Hoffmann", "pia.hoffmann@client.example"),
+  "Meeting next week",
   1 * day + 6 * hour,
-  { text: "Hi Lena, passt dir Dienstag um 14 Uhr für die Abstimmung? Ansonsten ginge auch Mittwochvormittag.\n\nViele Grüße\nPia" },
+  { text: "Hi Lena, does Tuesday at 2 pm work for our catch-up? Wednesday morning would be fine too.\n\nBest\nPia" },
 );
 add(
   "acc-gmail",
   "inbox",
-  addr("Bücherhalle", "newsletter@buecherhalle.example"),
-  "Neu im Oktober: Lesungen und Workshops",
+  addr("City Library", "newsletter@library.example"),
+  "New this month: readings and workshops",
   2 * day,
   {
-    html: `<div style="font-family:Georgia,serif;max-width:600px;margin:auto"><h1 style="font-weight:normal">Neu im Oktober</h1><p>Lesung mit Autorin Hanne Vik am 23.10., Workshop "Buchbinden für Einsteiger" am 30.10.</p><p><a href="https://example.org/programm">Zum Programm</a></p></div>`,
+    html: `<div style="font-family:Georgia,serif;max-width:600px;margin:auto"><h1 style="font-weight:normal">New this month</h1><p>A reading with author Hanne Vik on Thursday, and a bookbinding workshop for beginners next week.</p><p><a href="https://example.org/programme">See the programme</a></p></div>`,
   },
   { seen: true, unsubscribe: { ...lists.buecherhalle.info, unsubscribedAt: null } },
 );
 add(
   "acc-work",
   "inbox",
-  addr("Jonas Weber", "jonas.weber@nordlicht-studio.de"),
-  "Mittag?",
+  addr("Jonas Weber", "jonas.weber@northlight.example"),
+  "Lunch?",
   3 * day,
-  { text: "Gehen wir um 12:30 zum Thai an der Ecke?" },
+  { text: "Shall we go to the Thai place on the corner at 12:30?" },
   { seen: true, answered: true },
 );
 for (let i = 0; i < 18; i++) {
   add(
     i % 2 ? "acc-gmail" : "acc-work",
     "inbox",
-    addr(["Ole Brandt", "Sofia Marino", "Team Kalender", "Felix Graf"][i % 4], `person${i}@example.com`),
-    ["Rechnung Oktober", "Fotos vom Sommerfest", "Erinnerung: Abgabe Freitag", "Kurze Frage zum Angebot"][i % 4],
+    addr(["Ole Brandt", "Sofia Marino", "Team Calendar", "Felix Graf"][i % 4], `person${i}@example.com`),
+    ["Monthly invoice", "Photos from the summer party", "Reminder: due Friday", "Quick question about the quote"][i % 4],
     (4 + i) * day,
-    { text: "Hallo Lena,\n\nkurze Nachricht zum Stand der Dinge. Melde dich gern, wenn du Fragen hast.\n\nBeste Grüße" },
+    { text: "Hi Lena,\n\na quick note on where things stand. Let me know if you have any questions.\n\nBest wishes" },
     { seen: true },
   );
 }
@@ -329,29 +329,29 @@ add(
   "acc-gmail",
   "sent",
   addr("Lena Berger", "lena.berger@gmail.com"),
-  "Wochenende in Kopenhagen",
+  "Weekend in Copenhagen",
   1 * day,
-  { text: "Wie wäre es mit dem ersten Novemberwochenende?" },
+  { text: "How about the first weekend of next month?" },
   { seen: true, threadKey: "cph" },
 );
 
-newsletter("acc-gmail", "lumen", "Neue Herbstkollektion ist da", 3 * hour, "Warme Farben, weiche Stoffe: entdecke jetzt die neuen Teile.");
-newsletter("acc-gmail", "lumen", "Nur heute: 20 Prozent auf Jacken", 3 * day, "Mit dem Code HERBST20 sparst du bis Mitternacht.");
-newsletter("acc-gmail", "lumen", "Deine Wunschliste vermisst dich", 9 * day, "Drei Artikel auf deiner Wunschliste sind wieder da.");
-newsletter("acc-gmail", "lumen", "Wintermäntel im Sale", 18 * day, "Die Mäntel der letzten Saison, jetzt reduziert.");
-newsletter("acc-gmail", "lumen", "Styling-Tipps für den Herbst", 26 * day, "So kombinierst du Strick und Leder.");
-newsletter("acc-gmail", "lumen", "Sommer-Sale: letzte Chance", 45 * day, "Nur noch wenige Größen verfügbar.");
-newsletter("acc-gmail", "frischfrei", "Dein Menü für nächste Woche", 1 * day, "Kürbis-Risotto, Linsen-Curry und Ofengemüse stehen bereit.");
-newsletter("acc-gmail", "frischfrei", "Dein Menü für nächste Woche", 8 * day, "Diese Woche neu: vegane Lasagne.");
-newsletter("acc-gmail", "frischfrei", "Dein Menü für nächste Woche", 15 * day, "Mit Rezept für Apfel-Crumble.");
-newsletter("acc-gmx", "fernweh", "Last Minute nach Lissabon", 4 * day, "Flug und Hotel ab 289 Euro.");
-newsletter("acc-gmx", "fernweh", "Herbstferien am Meer", 33 * day, "Die schönsten Ferienhäuser an der Ostsee.");
-newsletter("acc-gmail", "konzerthaus", "Programm im November", 5 * day, "Jazz am Sonntag, Kammermusik am Donnerstag.");
-newsletter("acc-gmail", "konzerthaus", "Saisonstart: Karten sichern", 30 * day, "Der Vorverkauf für die neue Saison läuft.");
-newsletter("acc-gmail", "buecherhalle", "Sommerleseclub: die Gewinner", 35 * day, "Danke an alle, die mitgelesen haben.");
+newsletter("acc-gmail", "lumen", "The new collection is here", 3 * hour, "Warm colours, soft fabrics: discover the new pieces.");
+newsletter("acc-gmail", "lumen", "Today only: 20 percent off jackets", 3 * day, "Save until midnight with the code JACKET20.");
+newsletter("acc-gmail", "lumen", "Your wish list misses you", 9 * day, "Three items on your wish list are back.");
+newsletter("acc-gmail", "lumen", "Winter coats on sale", 18 * day, "Last season's coats, now reduced.");
+newsletter("acc-gmail", "lumen", "Styling tips for the season", 26 * day, "How to combine knitwear and leather.");
+newsletter("acc-gmail", "lumen", "Summer sale: last chance", 45 * day, "Only a few sizes left.");
+newsletter("acc-gmail", "greenbox", "Your menu for next week", 1 * day, "Pumpkin risotto, lentil curry and roast vegetables are ready.");
+newsletter("acc-gmail", "greenbox", "Your menu for next week", 8 * day, "New this week: vegan lasagne.");
+newsletter("acc-gmail", "greenbox", "Your menu for next week", 15 * day, "With a recipe for apple crumble.");
+newsletter("acc-gmx", "fernweh", "Last minute to Lisbon", 4 * day, "Flight and hotel from 289 euros.");
+newsletter("acc-gmx", "fernweh", "Holidays by the sea", 33 * day, "The loveliest holiday homes on the Baltic coast.");
+newsletter("acc-gmail", "konzerthaus", "What's on next month", 5 * day, "Jazz on Sunday, chamber music on Thursday.");
+newsletter("acc-gmail", "konzerthaus", "New season: get your tickets", 30 * day, "Advance sales for the new season are open.");
+newsletter("acc-gmail", "buecherhalle", "Summer reading club: the winners", 35 * day, "Thank you to everyone who read along.");
 // Quiet for longer than half a year.
-newsletter("acc-gmail", "moebel", "Frühjahrsaktion im Möbelhaus", 220 * day, "Sofas und Sessel bis zu 30 Prozent günstiger.");
-newsletter("acc-gmail", "gewinn", "Sie haben gewonnen!", 2 * hour, "Bestätigen Sie jetzt Ihren Gewinn.", {
+newsletter("acc-gmail", "moebel", "Spring offers in store", 220 * day, "Sofas and armchairs up to 30 percent off.");
+newsletter("acc-gmail", "gewinn", "You have won!", 2 * hour, "Confirm your prize now.", {
   folderId: folderOf("acc-gmail", "junk").id,
 });
 
@@ -746,7 +746,7 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown>): Pr
       const m = messages.find((x) => x.id === args.messageId);
       if (!m?.unsubscribe || !m.from) throw { code: "not_found", message: "not found" };
       const method = args.page ? "web" : m.unsubscribe.method;
-      if (method === "one_click" && m.from.email.endsWith("@frischfrei.example"))
+      if (method === "one_click" && m.from.email.endsWith("@greenbox.example"))
         throw { code: "network", message: "the unsubscribe request failed with HTTP 503" };
       unsubscribed.set(senderKey(m.accountId, m.from), Math.floor(Date.now() / 1000));
       changed(m.accountId);
