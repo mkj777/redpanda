@@ -72,6 +72,10 @@ pub struct Actions {
     /// look like new mail to a sync. They stay in here after that, since a sync may have read the
     /// folder before; a UID is never used again.
     removed: Mutex<HashSet<(i64, u32)>>,
+    /// Folders where a failed move or deletion could not be taken back. The server still has the
+    /// messages but its numbers do not show that they are missing here, so the next sync compares
+    /// these folders message by message.
+    unrestored: Mutex<HashSet<i64>>,
 }
 
 impl Actions {
@@ -90,6 +94,15 @@ impl Actions {
 
     fn removed(&self) -> MutexGuard<'_, HashSet<(i64, u32)>> {
         self.removed.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Fetching the messages back failed. Called while the failed action is still pending.
+    pub fn not_restored(&self, folder_id: i64) {
+        self.unrestored().insert(folder_id);
+    }
+
+    fn unrestored(&self) -> MutexGuard<'_, HashSet<i64>> {
+        self.unrestored.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn queued(&self, job: &Job) {
@@ -275,7 +288,10 @@ impl Conn {
                 if newest >= self.knows_below {
                     session.noop().await?;
                     imap_conn::drain_unsolicited(session);
-                    self.knows_below = newest.saturating_add(1);
+                    // Without UIDs to go by, nothing says how far the session knows now.
+                    if let Some(n) = uids.iter().max() {
+                        self.knows_below = n.saturating_add(1);
+                    }
                 }
             }
             _ => {
@@ -313,7 +329,8 @@ pub async fn sync_account(conn: &mut Conn) -> Result<()> {
     let mut complete = true;
     for folder in folders {
         let res = async {
-            if !compare && caps.condstore && folder.may_be_skipped() {
+            let unrestored = conn.actions.unrestored().contains(&folder.id);
+            if !compare && !unrestored && caps.condstore && folder.may_be_skipped() {
                 let status = match listed.status.get(&folder.path) {
                     Some(s) => Some(*s),
                     None if conn.selected.as_deref() == Some(folder.path.as_str()) => None,
@@ -452,7 +469,8 @@ async fn sync_folder_with(conn: &mut Conn, folder: &FolderRow, compare: bool) ->
 
         // As many messages as after the last sync, plus those that arrived since: none is gone.
         let none_gone = !reset && mb.uid_next.is_some() && mb.exists as i64 == folder.total + arrived;
-        if compare || !none_gone {
+        let unrestored = conn.actions.unrestored().contains(&folder.id);
+        if compare || unrestored || !none_gone {
             let session = conn.session.as_mut().expect("selected");
             let present = session.uid_search(format!("UID {oldest}:{max}")).await?;
             let local = core
@@ -468,8 +486,9 @@ async fn sync_folder_with(conn: &mut Conn, folder: &FolderRow, compare: bool) ->
             // message the user just moved or deleted is missing too until the action reaches the
             // server, so this only runs when no action was queued while the folder was read.
             let lost: Vec<u32> = present.iter().copied().filter(|u| !local.contains(u)).collect();
-            if !lost.is_empty() && conn.actions.all.unchanged_since(actions) {
+            if conn.actions.all.unchanged_since(actions) {
                 changed |= fetch_newest(conn, folder, lost, MAX_LOST).await?;
+                conn.actions.unrestored().remove(&folder.id);
             }
         }
     } else {
