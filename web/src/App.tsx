@@ -1,15 +1,10 @@
 import { Dialog } from "@base-ui/react/dialog";
+import { ActionIcon } from "./ActionIcon";
 import { Hero } from "./Hero";
 import { desktopPlatform, LATEST, REPO, useInstallers } from "./releases";
 
-function Icon({ name }: { name: "down" | "external" | "expand" | "close" }) {
-  const paths = {
-    down: "M12 4v15m-5-5 5 5 5-5",
-    external: "M6 18 18 6M8 6h10v10",
-    expand: "M9 5H5v4m10-4h4v4M5 15v4h4m10-4v4h-4",
-    close: "m6 6 12 12M18 6 6 18",
-  };
-  return <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;
+function GitHubMark() {
+  return <img className="github-mark" src="/github-mark.svg" width={18} height={18} alt="" />;
 }
 
 function Brand() {
@@ -35,7 +30,7 @@ function ProductPreview() {
           <img src="/redpanda-inbox.webp" width={1280} height={820} alt="The redpanda inbox window with sample mail in light and dark mode" loading="lazy" decoding="async" />
           <figcaption className="flex items-center justify-between gap-3">
             <span>Light and dark mode</span>
-            <Dialog.Trigger className="text-link inline-flex items-center gap-2">Enlarge preview <Icon name="expand" /></Dialog.Trigger>
+            <Dialog.Trigger className="text-link icon-control">Enlarge preview <ActionIcon name="preview" /></Dialog.Trigger>
           </figcaption>
         </figure>
         <Dialog.Portal>
@@ -43,7 +38,7 @@ function ProductPreview() {
           <Dialog.Popup className="preview-popup">
             <div className="preview-bar">
               <Dialog.Title>redpanda inbox</Dialog.Title>
-              <Dialog.Close className="preview-close text-link" aria-label="Close preview"><Icon name="close" /></Dialog.Close>
+              <Dialog.Close className="preview-close text-link icon-control" aria-label="Close preview"><ActionIcon name="close" /></Dialog.Close>
             </div>
             <Dialog.Description className="sr-only">Sample mail in light and dark mode.</Dialog.Description>
             <div className="preview-image" tabIndex={0} role="region" aria-label="Scrollable inbox preview">
@@ -72,18 +67,20 @@ export function App() {
       <header className="shell site-header flex items-center justify-between" id="top">
         <Brand />
         <nav className="flex items-center" aria-label="Main navigation">
-          <a className="text-link" href={REPO}>GitHub <Icon name="external" /></a>
-          <a className="text-link" href="#download-options">Download <Icon name="down" /></a>
+          <a className="text-link site-github" href={REPO} aria-label="GitHub">
+            <GitHubMark /> <span className="site-github-label">GitHub</span>
+          </a>
+          <a className="text-link icon-control" href="#download-options">Download <ActionIcon name="download" /></a>
         </nav>
       </header>
       <main id="main">
         <Hero
           download={
-            <a className="primary-link inline-flex items-center gap-2" href={mainHref} data-testid="download">
-              {mainLabel}<Icon name="down" />
+            <a className="primary-link icon-control inline-flex items-center gap-2" href={mainHref} data-testid="download">
+              {mainLabel}<ActionIcon name="download" />
             </a>
           }
-          next={<a className="hero-next text-link" href="#inbox">Explore the inbox <Icon name="down" /></a>}
+          next={<a className="hero-next text-link icon-control" href="#inbox">Explore the inbox <ActionIcon name="inbox" /></a>}
         />
         <ProductPreview />
         <section className="get-app" id="download-options" aria-labelledby="download-title">
@@ -92,11 +89,11 @@ export function App() {
               <h2 id="download-title">Get redpanda.</h2>
             </div>
             <div className="download-options">
-              <a className="platform-link" href={installers.windows ?? LATEST}>
-                <span><strong>Windows</strong><small>Windows 10 or 11, x64</small></span><Icon name="down" />
+              <a className="platform-link icon-control" href={installers.windows ?? LATEST}>
+                <span><strong>Windows</strong><small>Windows 10 or 11, x64</small></span><ActionIcon name="download" />
               </a>
-              <a className="platform-link" href={installers.mac ?? LATEST}>
-                <span><strong>macOS</strong><small>macOS 11 or newer, Apple Silicon and Intel</small></span><Icon name="down" />
+              <a className="platform-link icon-control" href={installers.mac ?? LATEST}>
+                <span><strong>macOS</strong><small>macOS 11 or newer, Apple Silicon and Intel</small></span><ActionIcon name="download" />
               </a>
               <p>Windows SmartScreen may show a warning when you open the installer.</p>
             </div>
@@ -105,7 +102,7 @@ export function App() {
       </main>
       <footer className="shell site-footer flex items-center justify-between gap-4">
         <Brand />
-        <a className="text-link inline-flex items-center gap-2" href={REPO}>Source on GitHub <Icon name="external" /></a>
+        <a className="text-link" href={REPO}><GitHubMark /> Source on GitHub</a>
       </footer>
     </>
   );
