@@ -47,6 +47,10 @@ Create `%APPDATA%\redpanda\oauth.json` (copy [`oauth.example.json`](../oauth.exa
 
 The account wizard re-reads the file when it opens.
 
+### In the wizard (Microsoft only)
+
+Without any of this, the wizard asks for a Microsoft client ID when you add an account. With a built-in ID, **Use your own client ID** opens the same field. An ID typed there belongs to that one account and stays with it, so it does not affect other Microsoft accounts. For addresses on an organization's domain redpanda then signs in through that organization, so an app registered for a single organization works too.
+
 ## Google (Gmail and Google Workspace)
 
 1. Open the [Google Cloud console](https://console.cloud.google.com/) and create a project, for example `redpanda-mail`.
@@ -72,7 +76,9 @@ Desktop clients accept any loopback redirect (`http://127.0.0.1:<port>`), so not
 
 ## Microsoft (Outlook.com, Hotmail, Microsoft 365)
 
-1. Open the [Microsoft Entra admin center](https://entra.microsoft.com/) with any Microsoft account and go to **Identity > Applications > App registrations > New registration**.
+Registering an app needs a directory (tenant). A personal Microsoft account no longer has one by itself; Microsoft points to the free Azure account for that.
+
+1. Open the [Microsoft Entra admin center](https://entra.microsoft.com/) and go to **Identity > Applications > App registrations > New registration**.
    - Name: `redpanda`.
    - Supported account types: **Accounts in any organizational directory and personal Microsoft accounts**.
    - Redirect URI: platform **Public client/native (mobile & desktop)**, value `http://localhost`.
@@ -84,14 +90,26 @@ Desktop clients accept any loopback redirect (`http://127.0.0.1:<port>`), so not
 Notes:
 
 - Microsoft allows any port on `http://localhost` for public clients, so the random loopback port works without extra entries.
-- The consent dialog marks the app as "unverified" until you complete the free [publisher verification](https://learn.microsoft.com/entra/identity-platform/publisher-verification-overview) with a Microsoft AI Cloud Partner Program account. Some work tenants only allow verified publishers or need admin consent.
-- For Microsoft 365 the mailbox must have IMAP and authenticated SMTP enabled (Exchange admin center > Recipients > Mailboxes > Manage email apps).
+- The consent dialog marks the app as "unverified" until you complete the free [publisher verification](https://learn.microsoft.com/entra/identity-platform/publisher-verification-overview) with a Microsoft AI Cloud Partner Program account. Verification alone does not open organizations, see below.
+
+### Universities and companies
+
+By [Microsoft's default policy](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/manage-app-consent-policies), people in an organization cannot give an app access to their mail themselves, neither over IMAP nor over Microsoft Graph. Only a short list of mail clients is exempt, and redpanda is not on it. An organization can set its own policy, so trying is the only way to know. If Microsoft asks for an administrator:
+
+1. In the wizard choose **Copy a request for your IT** and send it to them. It names the client ID, the permissions and the page where an administrator gives consent. After consenting, the administrator lands on `http://localhost`, which shows an error page; the consent counts anyway.
+2. Or the IT registers an app of its own with the settings above, for its organization only, and gives you the client ID. Enter it with **Use your own client ID**.
+
+The mailbox also needs IMAP (Exchange admin center > Recipients > Mailboxes > Manage email apps). Without authenticated SMTP the account can be added and read, but not send.
 
 ## Troubleshooting
 
 | Message | Cause |
 |---|---|
-| "This build of redpanda has no Microsoft client ID" | Self-built binary without IDs and no `oauth.json` |
+| "This build of redpanda has no Microsoft client ID" | Build without IDs and no `oauth.json`. Enter one in the wizard. |
+| "Microsoft gave redpanda no access" | You declined, or the organization's IT has to approve the app, see [Universities and companies](#universities-and-companies) |
+| "Your organization does not allow this sign-in" | A policy such as conditional access, for example for unknown devices |
+| "Microsoft does not accept this client ID" | Typing error, **Allow public client flows** is off, or the app belongs to another organization |
+| "The mailbox does not allow IMAP" | IMAP is off for the mailbox. Outlook.com and Hotmail: turn it on under **Settings > Mail > Forwarding and IMAP**. Microsoft 365: the organization's IT turns it on. |
+| "Your organization blocks sending over SMTP" | Authenticated SMTP is off for the mailbox or the organization |
 | "This app is blocked" or `access_denied` from Google | Workspace policy, Advanced Protection, the 100-user limit, or consent was declined. Use an app password. |
-| `AUTHENTICATE failed` after sign-in | IMAP is disabled for the mailbox (Microsoft 365) or the scope was not granted |
 | Sign-in needed again after a week | Your own Google client is still in **Testing** status |

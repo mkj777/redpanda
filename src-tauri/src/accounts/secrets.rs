@@ -8,6 +8,7 @@ use rand::RngCore;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
+use crate::accounts::oauth::OwnApp;
 use crate::error::{AppError, Result};
 use crate::store::queries;
 
@@ -26,6 +27,9 @@ pub enum StoredSecret {
         refresh_token: String,
         /// Unix timestamp when the access token expires.
         expires_at: i64,
+        /// The app registration typed in for this account, if it does not use redpanda's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app: Option<OwnApp>,
     },
 }
 
@@ -154,6 +158,14 @@ mod tests {
     }
 
     #[test]
+    fn reads_sign_ins_of_older_versions() {
+        let old = r#"{"type":"oauth","access_token":"a","refresh_token":"r","expires_at":1}"#;
+        let secret: StoredSecret = serde_json::from_str(old).unwrap();
+        assert!(matches!(&secret, StoredSecret::Oauth { app: None, .. }));
+        assert_eq!(serde_json::to_string(&secret).unwrap(), old);
+    }
+
+    #[test]
     fn stores_in_db() {
         let db = Db::open_in_memory().unwrap();
         let s = Secrets::from_key(&[3u8; 32]).unwrap();
@@ -163,6 +175,7 @@ mod tests {
                 access_token: "a".repeat(3000),
                 refresh_token: "r".repeat(3000),
                 expires_at: 42,
+                app: None,
             };
             s.store(c, "acc", &secret)?;
             match s.load(c, "acc")? {

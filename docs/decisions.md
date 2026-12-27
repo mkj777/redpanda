@@ -16,3 +16,5 @@ One line per decision, with date.
 - 2026-12-26: A full sync leaves folders alone whose numbers on the server have not changed. A comparison of every message once an hour stays as the safety net.
 - 2026-12-26: Older mail is loaded without previews during the first sync; they follow with the text. That saves about half of the traffic of the first sync, and the newest 500 mails per folder keep their preview from the start.
 - 2026-12-26: A mail opened with a click is marked as read at once; reached with the arrow keys it still takes 400 ms, so passing over mails does not mark them.
+- 2026-12-26: A Microsoft client ID can be typed in the account wizard and is stored with that account, not in `oauth.json`, because tokens only renew with the app they came from and an ID an organization registered for itself must not touch other accounts.
+- 2026-12-26: An Exchange Online account whose organization blocks SMTP is added for reading, and the wizard says so; any other SMTP error still stops the setup.

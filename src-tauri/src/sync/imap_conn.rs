@@ -218,6 +218,12 @@ pub async fn open_session(core: &Core, account: &Account) -> Result<(Session, Ca
 pub async fn verify_login(cfg: &ServerConfig, user: &str, secret: &LoginSecret) -> Result<()> {
     let client = connect(cfg).await?;
     let mut session = login(client, user, secret).await?;
+    // Exchange Online accepts the token of a mailbox without IMAP and only refuses what follows.
+    if matches!(secret, LoginSecret::XOAuth2(_)) {
+        timeout(CONNECT_TIMEOUT, session.examine("INBOX"))
+            .await?
+            .map_err(login_error)?;
+    }
     let _ = session.logout().await;
     Ok(())
 }

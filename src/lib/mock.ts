@@ -501,7 +501,12 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown>): Pr
     case "list_accounts":
       return structuredClone(accounts);
     case "oauth_status":
-      return { google: true, microsoft: false, configPath: "C:\\Users\\you\\AppData\\Roaming\\redpanda\\oauth.json" };
+      return {
+        google: true,
+        microsoft: false,
+        microsoftClientId: null,
+        configPath: "C:\\Users\\you\\AppData\\Roaming\\redpanda\\oauth.json",
+      };
     case "discover": {
       const email = String(args.email);
       const domain = email.split("@")[1] ?? "";
@@ -520,9 +525,10 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown>): Pr
           sentSavedByServer: true,
           isGmail: true,
         };
-      if (["outlook.com", "hotmail.de", "hotmail.com"].includes(domain))
+      // Domains with "example.edu" stand for an organization on Microsoft 365.
+      if (["outlook.com", "hotmail.de", "hotmail.com"].includes(domain) || domain.endsWith("example.edu"))
         return {
-          source: "provider",
+          source: domain.endsWith("example.edu") ? "mx" : "provider",
           providerId: "microsoft",
           providerName: "Microsoft",
           authType: "oauth_microsoft",
@@ -565,6 +571,7 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown>): Pr
     case "add_account": {
       await delay(1200);
       const input = args.input as { email: string; displayName: string };
+      if (input.email.startsWith("blocked@")) throw { code: "org_consent", message: "AADSTS90094" };
       const a: Account = {
         ...accounts[2],
         id: `acc-${Date.now()}`,
@@ -578,7 +585,7 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown>): Pr
       accounts.push(a);
       addFolder(a.id, "INBOX", "Inbox", "inbox");
       changed(a.id);
-      return a;
+      return { ...a, sendingBlocked: input.email.startsWith("readonly@") };
     }
     case "reauth_account": {
       await delay(800);

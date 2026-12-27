@@ -23,7 +23,7 @@ The frontend never talks to a mail server. It reads data through Tauri commands 
 
 - `providers.rs`: built-in table of well-known providers (hosts, ports, auth type, hints, whether the server stores sent mail itself).
 - `discovery.rs`: resolves server settings from an email address. The chain stops at the first hit: provider table, MX classification (Google Workspace, Microsoft 365), Mozilla ISPDB / autoconfig XML, RFC 6186 SRV records, `imap.`/`smtp.` guessing with a TLS probe. The manual form is the last fallback.
-- `oauth.rs`: authorization code flow with PKCE in the system browser. A loopback listener on `127.0.0.1:<random port>` receives the redirect. Tokens are refreshed before every IMAP/SMTP login. Client IDs come from environment variables, `%APPDATA%\redpanda\oauth.json` or, in release builds, from CI secrets compiled in with `option_env!` (see ADR 0004). They are never in the repository.
+- `oauth.rs`: authorization code flow with PKCE in the system browser. A loopback listener on `127.0.0.1:<random port>` receives the redirect. Tokens are refreshed before every IMAP/SMTP login. Client IDs come from environment variables, `%APPDATA%\redpanda\oauth.json` or, in release builds, from CI secrets compiled in with `option_env!` (see ADR 0004). They are never in the repository. A Microsoft ID typed in the wizard is stored with the account's encrypted tokens and signs in through the organization's own endpoint. Accounts of an organization log in to IMAP and SMTP with their sign-in name, which can differ from the address.
 - `aliases.rs`: reads the "Send mail as" addresses of Gmail accounts from the Gmail API after a full sync, at most once an hour (see ADR 0007).
 - `secrets.rs`: a random 256-bit key lives in the Windows Credential Manager. Passwords and tokens are encrypted with ChaCha20-Poly1305 and stored in SQLite (see ADR 0002).
 
@@ -121,12 +121,12 @@ The server listens on `127.0.0.1` only, needs the key shown in the settings, and
 
 ### Gmail and Outlook sign-in
 
-The installers from Releases include redpanda's own OAuth client IDs, so signing in with Google or Microsoft needs no setup:
+The installers from Releases include redpanda's own OAuth client IDs, as far as they were set when the release was built. With them, signing in needs no setup:
 
-- **Outlook.com and Microsoft 365** sign in through Microsoft in your browser.
+- **Outlook.com and Microsoft 365** sign in through Microsoft in your browser. Most universities and companies have to approve redpanda first; the wizard has a request to send to their IT.
 - **Gmail** signs in through Google too. Google has not verified redpanda yet, so it shows a warning first ("Google hasn't verified this app"): choose **Advanced** and then the link to redpanda. Unverified apps are limited to 100 Google accounts. If sign-in is refused, use an app password instead (needs 2-step verification, create it at [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords)).
 
-If you build redpanda yourself, the IDs are not included. Register your own clients and put them in `%APPDATA%\redpanda\oauth.json`, as described in **[docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md)**. Without them, Gmail works with an app password and every other provider works anyway; only Microsoft accounts need an ID.
+If you build redpanda yourself, the IDs are not included. Register your own clients and put them in `%APPDATA%\redpanda\oauth.json`, or enter the Microsoft one in the wizard, as described in **[docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md)**. Without them, Gmail works with an app password and every other provider works anyway; only Microsoft accounts need an ID.
 
 ### Provider notes
 

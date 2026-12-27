@@ -40,20 +40,6 @@ impl OAuthProvider {
         }
     }
 
-    fn auth_endpoint(self) -> &'static str {
-        match self {
-            OAuthProvider::Google => "https://accounts.google.com/o/oauth2/v2/auth",
-            OAuthProvider::Microsoft => "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
-        }
-    }
-
-    fn token_endpoint(self) -> &'static str {
-        match self {
-            OAuthProvider::Google => "https://oauth2.googleapis.com/token",
-            OAuthProvider::Microsoft => "https://login.microsoftonline.com/common/oauth2/v2.0/token",
-        }
-    }
-
     fn scopes(self) -> &'static str {
         match self {
             // No `openid email`: Google treats that as "Sign in with Google" and mails the user a
@@ -81,12 +67,51 @@ pub struct ClientCreds {
     pub client_secret: Option<String>,
 }
 
+/// An app registration the user typed in the account wizard, for example one their IT made for
+/// the organization. It is stored with the account, because tokens only renew with the app they
+/// were issued to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnApp {
+    pub client_id: String,
+    /// Domain of the organization, or `common`. An app registered for one organization only
+    /// cannot sign in through `common`.
+    pub tenant: String,
+}
+
+impl OwnApp {
+    pub fn new(client_id: &str, email: &str) -> Result<OwnApp> {
+        let id = uuid::Uuid::parse_str(client_id.trim())
+            .map_err(|_| AppError::OAuthClient("not a client ID".into()))?;
+        let domain = super::discovery::split_email(email).map(|(_, d)| d.to_ascii_lowercase());
+        let tenant = domain
+            .filter(|d| super::providers::by_domain(d).is_none())
+            // The domain becomes part of a URL path.
+            .filter(|d| d.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '-')));
+        Ok(OwnApp {
+            client_id: id.to_string(),
+            tenant: tenant.unwrap_or_else(|| "common".into()),
+        })
+    }
+}
+
+/// Where a sign-in goes and which app it is for.
+struct Client {
+    creds: ClientCreds,
+    auth_endpoint: String,
+    token_endpoint: String,
+}
+
+const MICROSOFT_LOGIN: &str = "https://login.microsoftonline.com";
+
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct OAuthConfig {
     #[serde(default)]
     pub google: Option<ClientCreds>,
     #[serde(default)]
     pub microsoft: Option<ClientCreds>,
+    /// Replaces Microsoft's sign-in server in tests. Never read from the file.
+    #[serde(skip)]
+    pub microsoft_login: Option<String>,
 }
 
 impl OAuthConfig {
@@ -102,6 +127,7 @@ impl OAuthConfig {
                 option_env!("REDPANDA_GOOGLE_CLIENT_SECRET"),
             ),
             microsoft: creds(option_env!("REDPANDA_MICROSOFT_CLIENT_ID"), None),
+            microsoft_login: None,
         }
     }
 
@@ -119,6 +145,7 @@ impl OAuthConfig {
                 env("REDPANDA_GOOGLE_CLIENT_SECRET").as_deref(),
             ),
             microsoft: creds(env("REDPANDA_MICROSOFT_CLIENT_ID").as_deref(), None),
+            microsoft_login: None,
         };
         Self::merge([runtime, file, Self::bundled()])
     }
@@ -130,6 +157,33 @@ impl OAuthConfig {
         OAuthConfig {
             google: pick([a.google, b.google, c.google]),
             microsoft: pick([a.microsoft, b.microsoft, c.microsoft]),
+            microsoft_login: None,
+        }
+    }
+
+    fn client(&self, p: OAuthProvider, app: Option<&OwnApp>) -> Result<Client> {
+        match p {
+            OAuthProvider::Google => Ok(Client {
+                creds: self.creds(p)?.clone(),
+                auth_endpoint: "https://accounts.google.com/o/oauth2/v2/auth".into(),
+                token_endpoint: "https://oauth2.googleapis.com/token".into(),
+            }),
+            OAuthProvider::Microsoft => {
+                let creds = match app {
+                    Some(app) => ClientCreds {
+                        client_id: app.client_id.clone(),
+                        client_secret: None,
+                    },
+                    None => self.creds(p)?.clone(),
+                };
+                let login = self.microsoft_login.as_deref().unwrap_or(MICROSOFT_LOGIN);
+                let tenant = app.map_or("common", |a| a.tenant.as_str());
+                Ok(Client {
+                    creds,
+                    auth_endpoint: format!("{login}/{tenant}/oauth2/v2.0/authorize"),
+                    token_endpoint: format!("{login}/{tenant}/oauth2/v2.0/token"),
+                })
+            }
         }
     }
 
@@ -183,13 +237,14 @@ fn random_state() -> String {
 
 pub fn authorization_url(
     provider: OAuthProvider,
+    endpoint: &str,
     client_id: &str,
     redirect_uri: &str,
     challenge: &str,
     state: &str,
     login_hint: Option<&str>,
 ) -> String {
-    let mut url = url::Url::parse(provider.auth_endpoint()).expect("static URL");
+    let mut url = url::Url::parse(endpoint).expect("valid endpoint");
     {
         let mut q = url.query_pairs_mut();
         q.append_pair("client_id", client_id)
@@ -222,6 +277,43 @@ pub struct TokenSet {
     pub refresh_token: Option<String>,
     pub expires_at: i64,
     pub email: Option<String>,
+    /// The name an organization's account signs in with, which can differ from its address.
+    pub login: Option<String>,
+}
+
+impl TokenSet {
+    /// The address and the user name for the mail servers, given what the user typed.
+    pub fn identity(&self, typed: &str) -> (String, String) {
+        match (&self.email, &self.login) {
+            (Some(email), login) => (email.clone(), login.as_ref().unwrap_or(email).clone()),
+            // Without an address the sign-in name shows whether it is the same organization. If
+            // it is not, the user picked another account in the browser.
+            (None, Some(login)) if same_organization(typed, login) => (typed.into(), login.clone()),
+            (None, Some(login)) => (login.clone(), login.clone()),
+            (None, None) => (typed.into(), typed.into()),
+        }
+    }
+
+    /// Whether these tokens belong to an account that is already set up.
+    pub fn belongs_to(&self, email: &str, username: &str) -> bool {
+        let same = |v: &Option<String>| {
+            v.as_deref()
+                .map(|v| v.eq_ignore_ascii_case(email) || v.eq_ignore_ascii_case(username))
+        };
+        match (same(&self.email), same(&self.login)) {
+            (None, None) => true,
+            (a, b) => a == Some(true) || b == Some(true),
+        }
+    }
+}
+
+/// `stud.example.edu` and `example.edu` belong together.
+fn same_organization(a: &str, b: &str) -> bool {
+    let domain = |v: &str| super::discovery::split_email(v).map(|(_, d)| d.to_ascii_lowercase());
+    let (Some(a), Some(b)) = (domain(a), domain(b)) else {
+        return false;
+    };
+    a == b || a.ends_with(&format!(".{b}")) || b.ends_with(&format!(".{a}"))
 }
 
 #[derive(Deserialize)]
@@ -242,41 +334,107 @@ struct TokenError {
     error_description: Option<String>,
 }
 
-/// Reads the email claim from an ID token. The token comes straight from the provider's token
-/// endpoint over TLS, so the signature is not checked here.
-pub fn id_token_email(id_token: &str) -> Option<String> {
+/// The tenant Microsoft puts personal accounts in.
+const PERSONAL_TENANT: &str = "9188040d-6c67-4c5b-b112-36a304b66dad";
+
+/// Reads address and sign-in name from an ID token. The token comes straight from the provider's
+/// token endpoint over TLS, so the signature is not checked here.
+fn id_token_identity(id_token: &str) -> Option<(Option<String>, Option<String>)> {
     let payload = id_token.split('.').nth(1)?;
     let bytes = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
     let claims: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    ["email", "preferred_username", "upn"]
-        .iter()
-        .filter_map(|k| claims.get(*k).and_then(|v| v.as_str()))
-        .find(|v| v.contains('@'))
-        .map(|s| s.to_ascii_lowercase())
+    let claim = |k: &str| {
+        claims
+            .get(k)
+            .and_then(|v| v.as_str())
+            .filter(|v| v.contains('@'))
+            .map(str::to_ascii_lowercase)
+    };
+    let email = claim("email");
+    let login = claim("preferred_username").or_else(|| claim("upn"));
+    let organization = claims
+        .get("tid")
+        .and_then(|v| v.as_str())
+        .is_some_and(|t| t != PERSONAL_TENANT);
+    Some(if organization {
+        (email, login)
+    } else {
+        (email.or(login), None)
+    })
+}
+
+/// Sorts Microsoft's errors into those the user can act on. The numbers may change, so whatever is
+/// unknown stays a plain sign-in error with Microsoft's own text.
+fn microsoft_error(error: &str, description: &str) -> AppError {
+    let code = description
+        .split("AADSTS")
+        .nth(1)
+        .map(|s| s.chars().take_while(char::is_ascii_digit).collect::<String>())
+        .unwrap_or_default();
+    let msg = if description.is_empty() {
+        error.to_string()
+    } else {
+        // Trace IDs follow on further lines.
+        format!(
+            "{error}: {}",
+            description.lines().next().unwrap_or_default().trim()
+        )
+    };
+    match code.as_str() {
+        // 65004 is also what comes back from the page that asks for an administrator.
+        "65001" | "65004" | "90094" | "90095" | "650056" => AppError::OrgConsent(msg),
+        "50105" | "530032" | "530035" | "7000112" | "53000" | "53001" | "53002" | "53003" => {
+            AppError::OrgBlocked(msg)
+        }
+        "700016" | "50194" | "7000218" => AppError::OAuthClient(msg),
+        _ => match error {
+            "access_denied" if code.is_empty() => AppError::Cancelled,
+            "access_denied" | "consent_required" => AppError::OrgConsent(msg),
+            "invalid_client" | "unauthorized_client" => AppError::OAuthClient(msg),
+            _ => AppError::Auth(msg),
+        },
+    }
 }
 
 async fn token_request(
     http: &reqwest::Client,
     provider: OAuthProvider,
+    endpoint: &str,
     form: &[(&str, &str)],
 ) -> Result<TokenSet> {
     let resp = http
-        .post(provider.token_endpoint())
+        .post(endpoint)
         .form(form)
         .timeout(Duration::from_secs(30))
         .send()
         .await?;
     let status = resp.status();
     let body = resp.text().await?;
+    // The provider has a problem, not the sign-in: the next try can work.
+    if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err(AppError::Network(format!("sign-in server: HTTP {status}")));
+    }
     if !status.is_success() {
-        let msg = serde_json::from_str::<TokenError>(&body)
-            .map(|e| format!("{}: {}", e.error, e.error_description.unwrap_or_default()))
-            .unwrap_or_else(|_| format!("HTTP {status}"));
-        return Err(AppError::Auth(msg));
+        return Err(match serde_json::from_str::<TokenError>(&body) {
+            Ok(e) => {
+                let description = e.error_description.unwrap_or_default();
+                match provider {
+                    OAuthProvider::Microsoft => microsoft_error(&e.error, &description),
+                    OAuthProvider::Google => AppError::Auth(format!("{}: {description}", e.error)),
+                }
+            }
+            Err(_) => AppError::Auth(format!("HTTP {status}")),
+        });
     }
     let t: TokenResponse = serde_json::from_str(&body)?;
+    let (email, login) = t
+        .id_token
+        .as_deref()
+        .and_then(id_token_identity)
+        .unwrap_or_default();
     Ok(TokenSet {
-        email: t.id_token.as_deref().and_then(id_token_email),
+        email,
+        login,
         access_token: t.access_token,
         refresh_token: t.refresh_token,
         expires_at: crate::store::now() + t.expires_in.unwrap_or(3600),
@@ -285,10 +443,13 @@ async fn token_request(
 
 pub async fn refresh(
     http: &reqwest::Client,
+    config: &OAuthConfig,
     provider: OAuthProvider,
-    creds: &ClientCreds,
+    app: Option<&OwnApp>,
     refresh_token: &str,
 ) -> Result<TokenSet> {
+    let client = config.client(provider, app)?;
+    let creds = &client.creds;
     let mut form = vec![
         ("grant_type", "refresh_token"),
         ("refresh_token", refresh_token),
@@ -300,7 +461,7 @@ pub async fn refresh(
     if provider == OAuthProvider::Microsoft {
         form.push(("scope", provider.scopes()));
     }
-    token_request(http, provider, &form).await
+    token_request(http, provider, &client.token_endpoint, &form).await
 }
 
 const PAGE_HEAD: &str = r#"<!doctype html><meta charset="utf-8"><title>redpanda</title>
@@ -328,11 +489,13 @@ pub async fn authorize(
     http: &reqwest::Client,
     config: &OAuthConfig,
     provider: OAuthProvider,
+    app: Option<&OwnApp>,
     login_hint: Option<&str>,
     open: impl FnOnce(&str) -> Result<()>,
     cancel: oneshot::Receiver<()>,
 ) -> Result<TokenSet> {
-    let creds = config.creds(provider)?.clone();
+    let client = config.client(provider, app)?;
+    let creds = &client.creds;
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let port = listener.local_addr()?.port();
     let redirect_uri = provider.redirect_uri(port);
@@ -340,6 +503,7 @@ pub async fn authorize(
     let state = random_state();
     let url = authorization_url(
         provider,
+        &client.auth_endpoint,
         &creds.client_id,
         &redirect_uri,
         &pkce.challenge,
@@ -349,7 +513,7 @@ pub async fn authorize(
     open(&url)?;
 
     let code = tokio::select! {
-        r = wait_for_code(&listener, &state) => r?,
+        r = wait_for_code(&listener, provider, &state) => r?,
         _ = cancel => return Err(AppError::Cancelled),
         _ = tokio::time::sleep(Duration::from_secs(600)) => return Err(AppError::Cancelled),
     };
@@ -364,7 +528,7 @@ pub async fn authorize(
     if let Some(secret) = &creds.client_secret {
         form.push(("client_secret", secret.as_str()));
     }
-    let mut tokens = token_request(http, provider, &form).await?;
+    let mut tokens = token_request(http, provider, &client.token_endpoint, &form).await?;
     if provider == OAuthProvider::Google && tokens.email.is_none() {
         tokens.email = gmail_address(http, &tokens.access_token).await;
     }
@@ -399,7 +563,11 @@ async fn gmail_address(http: &reqwest::Client, access_token: &str) -> Option<Str
 }
 
 /// Accepts loopback connections until one carries the authorization response.
-async fn wait_for_code(listener: &TcpListener, expected_state: &str) -> Result<String> {
+async fn wait_for_code(
+    listener: &TcpListener,
+    provider: OAuthProvider,
+    expected_state: &str,
+) -> Result<String> {
     loop {
         let (mut stream, _) = listener.accept().await?;
         let mut buf = vec![0u8; 8192];
@@ -450,10 +618,12 @@ async fn wait_for_code(listener: &TcpListener, expected_state: &str) -> Result<S
         let _ = stream.shutdown().await;
 
         if let Some(err) = error {
-            return Err(if err == "access_denied" {
-                AppError::Cancelled
-            } else {
-                AppError::Auth(err)
+            return Err(match provider {
+                OAuthProvider::Microsoft => {
+                    microsoft_error(&err, &param("error_description").unwrap_or_default())
+                }
+                OAuthProvider::Google if err == "access_denied" => AppError::Cancelled,
+                OAuthProvider::Google => AppError::Auth(err),
             });
         }
         if !ok {
@@ -489,6 +659,7 @@ mod tests {
         let cfg = |g: Option<&str>, m: Option<&str>| OAuthConfig {
             google: creds(g, Some("secret")),
             microsoft: creds(m, None),
+            microsoft_login: None,
         };
         let merged = OAuthConfig::merge([
             cfg(None, Some(" ")),
@@ -509,6 +680,7 @@ mod tests {
     fn builds_authorization_url() {
         let url = authorization_url(
             OAuthProvider::Google,
+            "https://accounts.google.com/o/oauth2/v2/auth",
             "cid",
             "http://127.0.0.1:5555",
             "chal",
@@ -527,6 +699,7 @@ mod tests {
 
         let ms = authorization_url(
             OAuthProvider::Microsoft,
+            "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
             "c",
             "http://localhost:1",
             "x",
@@ -538,12 +711,93 @@ mod tests {
         assert!(!ms.contains("login_hint"));
     }
 
+    fn tokens(claims: &str) -> TokenSet {
+        let token = format!("eyJhbGciOiJub25lIn0.{}.sig", URL_SAFE_NO_PAD.encode(claims));
+        let (email, login) = id_token_identity(&token).unwrap();
+        TokenSet {
+            access_token: String::new(),
+            refresh_token: None,
+            expires_at: 0,
+            email,
+            login,
+        }
+    }
+
     #[test]
-    fn reads_email_from_id_token() {
-        let payload = URL_SAFE_NO_PAD.encode(br#"{"preferred_username":"Max@Outlook.com","sub":"1"}"#);
-        let token = format!("eyJhbGciOiJub25lIn0.{payload}.sig");
-        assert_eq!(id_token_email(&token).as_deref(), Some("max@outlook.com"));
-        assert_eq!(id_token_email("garbage"), None);
+    fn personal_accounts_sign_in_with_their_address() {
+        let t = tokens(&format!(
+            r#"{{"preferred_username":"Me@Outlook.com","tid":"{PERSONAL_TENANT}"}}"#
+        ));
+        let me = "me@outlook.com".to_string();
+        assert_eq!(t.identity("typed@outlook.com"), (me.clone(), me));
+        assert!(t.belongs_to("me@outlook.com", "me@outlook.com"));
+        assert!(!t.belongs_to("other@outlook.com", "other@outlook.com"));
+        assert!(id_token_identity("garbage").is_none());
+    }
+
+    #[test]
+    fn organization_accounts_sign_in_with_their_login_name() {
+        let both = tokens(
+            r#"{"email":"Ada.L@stud.example.edu","preferred_username":"al123@example.edu","tid":"t"}"#,
+        );
+        assert_eq!(
+            both.identity("typed@stud.example.edu"),
+            ("ada.l@stud.example.edu".into(), "al123@example.edu".into())
+        );
+        assert!(both.belongs_to("ada.l@stud.example.edu", "ada.l@stud.example.edu"));
+
+        // The organization sends no address: keep the typed one, unless it is another account.
+        let login = tokens(r#"{"preferred_username":"al123@example.edu","tid":"t"}"#);
+        assert_eq!(
+            login.identity("ada.l@stud.example.edu"),
+            ("ada.l@stud.example.edu".into(), "al123@example.edu".into())
+        );
+        assert_eq!(login.identity("ada@example.org").0, "al123@example.edu");
+        assert!(login.belongs_to("ada.l@stud.example.edu", "al123@example.edu"));
+        assert!(!login.belongs_to("bob@stud.example.edu", "bob7@example.edu"));
+    }
+
+    #[test]
+    fn sorts_microsoft_errors() {
+        let e = |error: &str, text: &str| microsoft_error(error, text).code();
+        assert_eq!(
+            e("access_denied", "AADSTS65004: User declined to consent"),
+            "org_consent"
+        );
+        assert_eq!(e("access_denied", "AADSTS90094: Admin consent"), "org_consent");
+        assert_eq!(e("invalid_grant", "AADSTS65001: not consented"), "org_consent");
+        assert_eq!(e("access_denied", "The user has denied access"), "cancelled");
+        assert_eq!(e("access_denied", "AADSTS53003: Blocked"), "org_blocked");
+        assert_eq!(e("invalid_client", "AADSTS7000218: secret"), "oauth_client");
+        assert_eq!(e("invalid_grant", "AADSTS700082: expired"), "auth");
+        assert_eq!(
+            microsoft_error("invalid_grant", "AADSTS1: text\r\nTrace ID: x").to_string(),
+            "authentication failed: invalid_grant: AADSTS1: text"
+        );
+    }
+
+    #[test]
+    fn own_app_goes_to_its_organization() {
+        let id = "11111111-2222-3333-4444-555555555555";
+        let app = OwnApp::new(&format!(" {id} "), "a@Stud.example.edu").unwrap();
+        assert_eq!(
+            (app.client_id.as_str(), app.tenant.as_str()),
+            (id, "stud.example.edu")
+        );
+        assert_eq!(OwnApp::new(id, "a@outlook.com").unwrap().tenant, "common");
+        assert_eq!(OwnApp::new(id, "a@x/y.com").unwrap().tenant, "common");
+        assert!(matches!(
+            OwnApp::new("abc", "a@b.de"),
+            Err(AppError::OAuthClient(_))
+        ));
+
+        let config = OAuthConfig::default();
+        let client = config.client(OAuthProvider::Microsoft, Some(&app)).unwrap();
+        assert_eq!(
+            client.token_endpoint,
+            "https://login.microsoftonline.com/stud.example.edu/oauth2/v2.0/token"
+        );
+        assert!(config.client(OAuthProvider::Microsoft, None).is_err());
     }
 
     #[test]
@@ -558,7 +812,8 @@ mod tests {
     async fn loopback_receives_code_and_checks_state() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move { wait_for_code(&listener, "good").await });
+        let server =
+            tokio::spawn(async move { wait_for_code(&listener, OAuthProvider::Microsoft, "good").await });
 
         let send = |path: String| async move {
             let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
@@ -577,7 +832,8 @@ mod tests {
 
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port2 = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move { wait_for_code(&listener, "good").await });
+        let server =
+            tokio::spawn(async move { wait_for_code(&listener, OAuthProvider::Microsoft, "good").await });
         let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port2))
             .await
             .unwrap();
