@@ -115,17 +115,19 @@ impl std::fmt::Debug for ComingBack {
     }
 }
 
+/// By folder and UID: the Message-ID, and whether the text still has to be loaded.
+type Expected = HashMap<(i64, u32), (Option<String>, bool)>;
+
 /// The mails of an account that are on their way back, by folder and UID.
 #[derive(Default)]
 pub struct Returning {
-    /// With their Message-ID.
-    expected: Mutex<HashMap<(i64, u32), Option<String>>>,
+    expected: Mutex<Expected>,
     /// From the UID a mail had to the one it has now. A UID is never used again.
     renamed: Mutex<HashMap<(i64, u32), u32>>,
 }
 
 impl Returning {
-    fn expected(&self) -> MutexGuard<'_, HashMap<(i64, u32), Option<String>>> {
+    fn expected(&self) -> MutexGuard<'_, Expected> {
         self.expected.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -137,7 +139,7 @@ impl Returning {
     pub fn expect(&self, folder_id: i64, mails: &[ComingBack]) {
         let mut expected = self.expected();
         for m in mails {
-            expected.insert((folder_id, m.uid), m.message_id.clone());
+            expected.insert((folder_id, m.uid), (m.message_id.clone(), m.text_pending));
         }
     }
 
@@ -150,13 +152,20 @@ impl Returning {
         self.expected().contains_key(&(folder_id, uid))
     }
 
+    /// Whether the message stored under this UID is on its way back with its text still to load.
+    pub fn awaits_text(&self, folder_id: i64, uid: u32) -> bool {
+        self.expected()
+            .get(&(folder_id, uid))
+            .is_some_and(|(_, pending)| *pending)
+    }
+
     /// Whether a message new in the folder is one that is on its way back, and so stored already.
     pub fn is_stored(&self, folder_id: i64, message_id: Option<&str>) -> bool {
         let expected = self.expected();
         message_id.is_some_and(|id| {
             expected
                 .iter()
-                .any(|((folder, _), m)| *folder == folder_id && m.as_deref() == Some(id))
+                .any(|((folder, _), (m, _))| *folder == folder_id && m.as_deref() == Some(id))
         })
     }
 

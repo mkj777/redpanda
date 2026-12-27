@@ -363,7 +363,12 @@ async fn run_job(conn: &mut Conn, job: &Job) -> Result<bool> {
             }
             let moved = engine::move_uids(conn, *folder_id, uids, target_path).await?;
             let there: Vec<u32> = moved.uids.values().copied().collect();
-            if moving.done(moved) {
+            // Gmail's All Mail keeps the mail under this UID when it comes back, see `bring_back`.
+            let leaves = || {
+                let target = conn.core.db.read(|c| queries::get_folder(c, *target_id));
+                target.is_ok_and(|f| f.role != "all")
+            };
+            if moving.done(moved) && leaves() {
                 // On their way back already, no need to list them there in between.
                 conn.actions.removing(*target_id, there.into_iter());
             }

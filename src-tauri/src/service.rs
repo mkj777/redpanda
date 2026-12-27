@@ -813,6 +813,10 @@ impl App {
             }
             // Before they are gone, so a sync under way does not bring them back.
             if let Some(actions) = self.sync.actions(account_id) {
+                // On its way back the row does not say that its text is still to load.
+                for m in &mut removed {
+                    m.text_pending |= actions.returning.awaits_text(folder_id, m.uid);
+                }
                 actions.removing(folder_id, removed.iter().map(|m| m.uid));
             }
             queries::delete_messages(&tx, &removed.iter().map(|m| m.id).collect::<Vec<_>>())?;

@@ -434,9 +434,11 @@ async fn sync_folder_with(conn: &mut Conn, folder: &FolderRow, compare: bool) ->
     if mb.exists == 0 {
         unseen = Some(HashSet::new());
         core.db.with(|c| queries::set_window_start(c, folder.id, None))?;
-        let stored = core
+        let mut stored = core
             .db
             .read(|c| queries::uids_in_range(c, folder.id, 0, u32::MAX))?;
+        // One that came back since the folder was selected is newer than the answer.
+        stored.retain(|u| mb.uid_next.is_none_or(|next| *u < next));
         changed |= drop_missing(conn, folder.id, stored)?;
     } else if let Some(max) = known_max {
         // New messages. They are announced at once, the rest of the sync takes a few more round

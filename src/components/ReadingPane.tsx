@@ -452,6 +452,7 @@ function Conversation({ summary }: { summary: MessageSummary }) {
   useEffect(
     () => () => {
       if (!leaving.current || useMail.getState().selectedId === summary.id) return;
+      if (useMail.getState().leftByUndo === summary.id) return useMail.setState({ leftByUndo: null });
       void markSeen([...opened.current.values()]);
     },
     [summary.id],

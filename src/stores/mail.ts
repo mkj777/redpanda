@@ -47,6 +47,8 @@ interface MailState {
   byKey: boolean;
   /** The open mail that is not to be marked as read, because undoing opened it. */
   leaveUnread: number | null;
+  /** The mail an undo moves on from: leaving it does not count as having read it. */
+  leftByUndo: number | null;
   /** Bumped on every refresh, for what is not part of the list itself. */
   revision: number;
 
@@ -154,6 +156,7 @@ export const useMail = create<MailState>()((set, get) => ({
   selectedSub: null,
   byKey: false,
   leaveUnread: null,
+  leftByUndo: null,
   revision: 0,
 
   refreshAccounts: async () => {

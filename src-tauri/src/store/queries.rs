@@ -783,7 +783,10 @@ pub fn put_back(c: &Connection, m: &StoredMessage, uid: u32, provisional: bool) 
         let value = match name.as_str() {
             "id" if taken => Value::Null,
             "uid" => Value::from(i64::from(uid)),
-            "text_state" if provisional && m.text_pending => Value::from(2),
+            // Not over the 1 of a mail that was opened meanwhile.
+            "text_state" if m.text_pending && *value != Value::from(1) => {
+                Value::from(if provisional { 2 } else { 0 })
+            }
             _ => value.clone(),
         };
         (name.as_str(), value)

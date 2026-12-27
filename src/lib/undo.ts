@@ -178,7 +178,7 @@ function lookAgain(step: Step, ids: Map<number, number>) {
   const open = now(before.selectedId);
   const row = open == null ? undefined : rows.get(open);
   if (row && ids.has(before.selectedId!) && selectedId === step.next)
-    useMail.setState({ selectedId: row.id, leaveUnread: row.seen ? null : row.id });
+    useMail.setState({ selectedId: row.id, leaveUnread: row.seen ? null : row.id, leftByUndo: step.next });
 }
 
 /** Ctrl+Z, on a Mac Cmd+Z. */
