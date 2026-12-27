@@ -1,5 +1,5 @@
 import { Dialog } from "@base-ui/react/dialog";
-import { MailScene, Postmark } from "./Postmark";
+import { Hero } from "./Hero";
 import { desktopPlatform, LATEST, REPO, useInstallers } from "./releases";
 
 function Icon({ name }: { name: "down" | "external" | "expand" | "close" }) {
@@ -13,7 +13,7 @@ function Icon({ name }: { name: "down" | "external" | "expand" | "close" }) {
 }
 
 function Brand() {
-  return <a className="brand inline-flex items-center gap-2" href="#top"><img src="/redpanda.png" width={34} height={34} alt="" />redpanda</a>;
+  return <a className="brand inline-flex items-center gap-2" href="#top"><img src="/icon.svg" width={28} height={28} alt="" />redpanda</a>;
 }
 
 const features = [
@@ -25,10 +25,10 @@ const features = [
 
 function ProductPreview() {
   return (
-    <section className="product shell" aria-labelledby="product-title">
+    <section className="product shell" id="inbox" aria-labelledby="product-title">
       <div className="section-lead">
-        <h2 id="product-title">A quieter inbox.</h2>
-        <p>Sign in with Google or Microsoft in your browser, or connect another IMAP account. redpanda can find the server settings for you.</p>
+        <h2 id="product-title">All your mail.<br />One window.</h2>
+        <p>Bring Gmail, Outlook and any IMAP mailbox into a unified inbox, with unread and starred views across accounts.</p>
       </div>
       <Dialog.Root>
         <figure className="product-figure">
@@ -53,6 +53,7 @@ function ProductPreview() {
         </Dialog.Portal>
       </Dialog.Root>
       <dl className="feature-list">
+        <div><dt>Connect your accounts.</dt><dd>Sign in with Google or Microsoft in your browser, or let redpanda find your IMAP server settings.</dd></div>
         {features.map(([title, detail]) => <div key={title}><dt>{title}</dt><dd>{detail}</dd></div>)}
       </dl>
     </section>
@@ -76,24 +77,18 @@ export function App() {
         </nav>
       </header>
       <main id="main">
-        <section className="shell hero" aria-labelledby="hero-title">
-          <div className="hero-content">
-            <p className="eyebrow">Mail for Windows &amp; macOS</p>
-            <h1 id="hero-title">redpanda</h1>
-            <p className="hero-description">A quiet desktop mail client for Gmail, Outlook and any IMAP mailbox.</p>
-            <a className="primary-link inline-flex items-center gap-3" href={mainHref} data-testid="download">
+        <Hero
+          download={
+            <a className="primary-link inline-flex items-center gap-2" href={mainHref} data-testid="download">
               {mainLabel}<Icon name="down" />
             </a>
-          </div>
-          <Postmark />
-          <a className="hero-next text-link inline-flex items-center gap-2" href="#inbox">See the inbox <Icon name="down" /></a>
-        </section>
-        <MailScene />
+          }
+          next={<a className="hero-next text-link" href="#inbox">Explore the inbox <Icon name="down" /></a>}
+        />
         <ProductPreview />
         <section className="get-app" id="download-options" aria-labelledby="download-title">
           <div className="shell download-layout">
             <div>
-              <img src="/redpanda.png" width={68} height={68} alt="" loading="lazy" />
               <h2 id="download-title">Get redpanda.</h2>
             </div>
             <div className="download-options">

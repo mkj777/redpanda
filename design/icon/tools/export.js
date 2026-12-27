@@ -10,7 +10,7 @@ const V = require("./variants");
 const S = require("./small-art");
 
 const OUT = path.resolve(process.argv[2] || path.join(__dirname, ".."));
-const NAMES = { maske: "a-maske", versteck: "b-versteck", schweif: "c-schweif", siegel: "d-siegel" };
+const NAMES = { versteck: "b-versteck", schweif: "c-schweif", siegel: "d-siegel" };
 const OPTICAL = [16, 20, 24, 32];
 
 // The optical artwork exists for 16/20/24/32. A size in between (30) uses the next

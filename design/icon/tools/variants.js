@@ -1,4 +1,4 @@
-// Master artwork for the four redpanda icon directions.
+// Master artwork for the redpanda icon directions.
 // Canvas: 1024 x 1024. Plate keyline: 64..960 (896), squircle n = 5.
 
 const C = 512;
@@ -57,10 +57,7 @@ function face(id, { brows = true, tears = true } = {}) {
   <path d="M476 664 H548 Q572 664 558 684 L530 716 Q512 734 494 716 L466 684 Q452 664 476 664 Z" fill="${P.ink}"/>`;
 }
 
-// ---------------------------------------------------------------- A: Maske
-// Only the white markings are drawn, the plate is the fur (the WWF method).
-// The white muzzle and cheeks form an open envelope; the rust forehead comes
-// down into the flap and ends in the nose.
+// The white face and envelope cutout used on the wax seal.
 function mask(id) {
   const ear = `
     <path d="M206 420 C184 300 206 196 262 176 C312 158 392 214 446 300 Z" fill="${P.cream}"/>
@@ -78,20 +75,6 @@ function mask(id) {
   <circle cx="380" cy="508" r="42" fill="${P.ink}"/>
   <circle cx="644" cy="508" r="42" fill="${P.ink}"/>
   <path d="M472 600 H552 Q578 600 562 622 L530 660 Q512 680 494 660 L462 622 Q446 600 472 600 Z" fill="${P.ink}"/>`;
-}
-
-function maske() {
-  return wrap(`
-  <defs>
-    <linearGradient id="hl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.35"/><stop offset="0.5" stop-color="#fff" stop-opacity="0"/></linearGradient>
-    <linearGradient id="pl" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="${P.rustHi}"/><stop offset="1" stop-color="${P.rustLo}"/>
-    </linearGradient>
-  </defs>
-  <path d="${squircle(C, C, 448)}" fill="url(#pl)"/>
-  <path d="${squircle(C, C, 446)}" fill="none" stroke="url(#hl)" stroke-width="5"/>
-  <g transform="translate(512 520) scale(0.86) translate(-512 -508)">${mask("a")}</g>
-  `);
 }
 
 // ---------------------------------------------------------------- B: Versteck
@@ -226,4 +209,4 @@ function siegel() {
   `);
 }
 
-module.exports = { tail, mask, maske, versteck, schweif, siegel, squircle, face, P, wrap, mirror };
+module.exports = { tail, mask, versteck, schweif, siegel, squircle, face, P, wrap, mirror };
