@@ -35,6 +35,10 @@ export interface Step {
 /** As many as the backend keeps. */
 const KEPT = 100;
 let steps: Step[] = [];
+/** One is taken back after the other, each finds the list the one before left. */
+let undoing: Promise<unknown> = Promise.resolve();
+/** The toast that says what was undone last. */
+let said: number | null = null;
 
 function forget(step: Step) {
   steps = steps.filter((s) => s !== step);
@@ -97,18 +101,31 @@ export function offerUndo(step: Step | null, text: string) {
   }
   // Taken back before the toast could show.
   if (!steps.includes(step)) return;
-  step.toast = ui.toast(text, "info", { label: i18n.t("undo.action"), run: () => void undoStep(step) });
+  step.toast = ui.toast(text, "info", { label: i18n.t("undo.action"), run: () => undoStep(step) });
 }
 
 /** Takes back the last step. */
-export async function undoLast(): Promise<void> {
-  const last = steps[steps.length - 1];
-  if (last) await undoStep(last);
+export function undoLast(): Promise<void> {
+  const done = undoing.then(takeLast);
+  undoing = done;
+  return done;
 }
 
-async function undoStep(step: Step): Promise<void> {
+function undoStep(step: Step) {
+  undoing = undoing.then(() => takeBack(step));
+}
+
+async function takeLast(): Promise<void> {
+  const last = steps[steps.length - 1];
+  if (last) await takeBack(last);
+}
+
+/** Never rejects. */
+async function takeBack(step: Step): Promise<void> {
   if (!steps.includes(step)) return;
   forget(step);
+  // The mail that opened by itself may be about to count as read.
+  if (step.next != null && step.next === useMail.getState().selectedId) useMail.setState({ leaveUnread: step.next });
   if (step.toast != null) useUi.getState().dismissToast(step.toast);
   try {
     // In line with the other changes: after the step itself, before whatever the user does next.
@@ -125,14 +142,21 @@ async function undoStep(step: Step): Promise<void> {
       return { mails, ids };
     });
     // Nothing had changed, so the user means the step before.
-    if (!undone) return await undoLast();
-    await useMail.getState().refreshList();
+    if (!undone) return await takeLast();
+    // Another refresh may have taken the place of this one and still be on its way.
+    const listed = () => {
+      const back = new Set(undone.ids.values());
+      return !back.size || useMail.getState().messages.some((m) => back.has(m.id));
+    };
+    for (let i = 0; i === 0 || (i < 3 && !listed()); i++) await useMail.getState().refreshList();
+    const ui = useUi.getState();
+    if (said != null) ui.dismissToast(said);
     if (undone.mails === 0) {
-      useUi.getState().toast(i18n.t("undo.gone"));
+      said = ui.toast(i18n.t("undo.gone"));
       return;
     }
     lookAgain(step, undone.ids);
-    useUi.getState().toast(i18n.t("undo.done", { what: i18n.t(`action.${step.kind}`) }));
+    said = ui.toast(i18n.t("undo.done", { what: i18n.t(`action.${step.kind}`) }));
   } catch (e) {
     reportError(e);
   }
@@ -152,9 +176,9 @@ function lookAgain(step: Step, ids: Map<number, number>) {
     useMail.setState({ picked: back, anchorId: anchorId != null && rows.has(anchorId) ? anchorId : null });
   }
   const open = now(before.selectedId);
-  // Opening an unread mail would mark it as read.
-  if (open != null && ids.has(before.selectedId!) && selectedId === step.next && rows.get(open)?.seen)
-    useMail.setState({ selectedId: open });
+  const row = open == null ? undefined : rows.get(open);
+  if (row && ids.has(before.selectedId!) && selectedId === step.next)
+    useMail.setState({ selectedId: row.id, leaveUnread: row.seen ? null : row.id });
 }
 
 /** Ctrl+Z, on a Mac Cmd+Z. */

@@ -112,6 +112,24 @@ describe("undo", () => {
     expect(b.undone).toEqual([3, 2, 1]);
   });
 
+  it("can be pressed quickly several times", async () => {
+    start([msg(1, false), msg(2), msg(3)]);
+    useMail.setState({ picked: [1, 2], anchorId: 1 });
+    const picked = rows().slice(0, 2);
+    await setSeen(picked, true);
+    await setFlagged(picked, true);
+    await remove(picked);
+    await Promise.all([undoLast(), undoLast(), undoLast()]);
+    expect(rows().map((m) => [m.id, m.seen, m.flagged])).toEqual([
+      [1, false, false],
+      [2, true, false],
+      [3, true, false],
+    ]);
+    expect(useMail.getState().picked).toEqual([1, 2]);
+    // Only the last one is announced.
+    expect(toasts()).toHaveLength(1);
+  });
+
   it("waits for an action that is still being saved", async () => {
     start([msg(1), msg(2)]);
     const removing = remove([rows()[0]]);
@@ -133,12 +151,14 @@ describe("undo", () => {
     expect(useMail.getState().selectedId).toBe(9);
   });
 
-  it("does not open an unread mail, which would mark it as read", async () => {
+  it("leaves a mail unread that it opens again", async () => {
     start([msg(1), msg(2, false), msg(3)], 2);
     await archive([rows()[1]]);
     await undoLast();
     expect(ids()).toEqual([1, 2, 3]);
-    expect(useMail.getState().selectedId).toBe(3);
+    expect(useMail.getState()).toMatchObject({ selectedId: 2, leaveUnread: 2 });
+    useMail.getState().select(1);
+    expect(useMail.getState().leaveUnread).toBeNull();
   });
 
   it("selects several mails again", async () => {

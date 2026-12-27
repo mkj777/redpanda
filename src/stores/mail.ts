@@ -45,6 +45,8 @@ interface MailState {
   /** The open mail was not clicked: reached with the keys, which may be on their way further down,
    * or selected because the one before it left the list. */
   byKey: boolean;
+  /** The open mail that is not to be marked as read, because undoing opened it. */
+  leaveUnread: number | null;
   /** Bumped on every refresh, for what is not part of the list itself. */
   revision: number;
 
@@ -151,6 +153,7 @@ export const useMail = create<MailState>()((set, get) => ({
   subscriptions: [],
   selectedSub: null,
   byKey: false,
+  leaveUnread: null,
   revision: 0,
 
   refreshAccounts: async () => {
@@ -323,7 +326,7 @@ export const useMail = create<MailState>()((set, get) => ({
     }
   },
 
-  select: (selectedId) => set({ selectedId, byKey: false, picked: [], anchorId: null }),
+  select: (selectedId) => set({ selectedId, byKey: false, leaveUnread: null, picked: [], anchorId: null }),
 
   togglePick: (id) => {
     const { picked, selectedId } = get();
@@ -354,7 +357,7 @@ export const useMail = create<MailState>()((set, get) => ({
     if (!messages.length) return;
     const i = messages.findIndex((m) => m.id === selectedId);
     const next = i < 0 ? 0 : Math.min(messages.length - 1, Math.max(0, i + delta));
-    set({ selectedId: messages[next].id, byKey: true, picked: [], anchorId: null });
+    set({ selectedId: messages[next].id, byKey: true, leaveUnread: null, picked: [], anchorId: null });
   },
 
   dropFromList: (ids) => {
