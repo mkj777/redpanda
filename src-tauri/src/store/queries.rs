@@ -811,56 +811,42 @@ pub fn set_body_text(c: &Connection, message_id: i64, text: Option<&str>) -> Res
     Ok(())
 }
 
-/// Has the background loader read the text of every message that was not opened again.
-pub fn reload_texts(c: &Connection) -> Result<()> {
-    execute(
-        c,
-        "UPDATE messages SET text_state = 0 WHERE text_state != 0 \
-         AND NOT EXISTS (SELECT 1 FROM bodies b WHERE b.message_id = messages.id)",
-        [],
+/// Has the background loader read the texts of messages that were not opened again, for up to
+/// `limit` messages after `after_id`. Mail the user wrote stays as it is. Returns where to go on,
+/// `None` at the end.
+pub fn reload_texts(c: &Connection, after_id: i64, limit: u32) -> Result<Option<i64>> {
+    let last: Option<i64> = c.query_row(
+        "SELECT MAX(id) FROM (SELECT id FROM messages WHERE id > ?1 ORDER BY id LIMIT ?2)",
+        params![after_id, limit],
+        |r| r.get(0),
     )?;
-    Ok(())
+    if let Some(last) = last {
+        execute(
+            c,
+            "UPDATE messages SET text_state = 0 WHERE id > ?1 AND id <= ?2 AND text_state != 0 \
+             AND folder_id NOT IN (SELECT id FROM folders WHERE role IN ('sent', 'drafts')) \
+             AND NOT EXISTS (SELECT 1 FROM bodies b WHERE b.message_id = messages.id)",
+            [after_id, last],
+        )?;
+    }
+    Ok(last)
 }
 
-/// Like [`reload_texts`], but only for mails whose text took in the JSON of a script.
-pub fn reload_script_texts(c: &Connection) -> Result<()> {
-    execute(
+/// Returns whether the preview was another one before.
+pub fn set_preview(c: &Connection, id: i64, preview: &str) -> Result<bool> {
+    let changed = execute(
         c,
-        "UPDATE messages SET text_state = 0 WHERE text_state != 0 \
-         AND NOT EXISTS (SELECT 1 FROM bodies b WHERE b.message_id = messages.id) \
-         AND (length(preview) < 3 OR id IN \
-             (SELECT rowid FROM messages_fts WHERE body LIKE '%\"@context\"%'))",
-        [],
-    )?;
-    Ok(())
-}
-
-pub fn set_preview(c: &Connection, id: i64, preview: &str) -> Result<()> {
-    execute(
-        c,
-        "UPDATE messages SET preview = ?2 WHERE id = ?1",
+        "UPDATE messages SET preview = ?2 WHERE id = ?1 AND preview != ?2",
         params![id, preview],
-    )?;
-    execute(
-        c,
-        "UPDATE messages_fts SET preview = ?2 WHERE rowid = ?1",
-        params![id, preview],
-    )?;
-    Ok(())
-}
-
-pub fn set_preview_if_empty(c: &Connection, id: i64, preview: &str) -> Result<()> {
-    execute(
-        c,
-        "UPDATE messages SET preview = ?2 WHERE id = ?1 AND preview = ''",
-        params![id, preview],
-    )?;
-    execute(
-        c,
-        "UPDATE messages_fts SET preview = ?2 WHERE rowid = ?1 AND preview = ''",
-        params![id, preview],
-    )?;
-    Ok(())
+    )? > 0;
+    if changed {
+        execute(
+            c,
+            "UPDATE messages_fts SET preview = ?2 WHERE rowid = ?1",
+            params![id, preview],
+        )?;
+    }
+    Ok(changed)
 }
 
 pub fn set_has_attachments(c: &Connection, id: i64, value: bool) -> Result<()> {
@@ -1171,13 +1157,11 @@ pub struct LoadedText {
 impl LoadedText {
     /// Does the slow part, so nobody has to wait for the database meanwhile.
     pub fn new(message_id: i64, text: Option<&str>, attachments: String) -> LoadedText {
-        let text = text.map(str::trim).filter(|s| !s.is_empty());
         LoadedText {
             message_id,
-            text: text.map(index_text),
-            preview: text
-                .map(crate::mime::parse::clean_preview)
-                .filter(|p| !p.is_empty()),
+            text: text.map(str::trim).filter(|s| !s.is_empty()).map(index_text),
+            // Empty for a mail that shows no text, which the start of the message may have hidden.
+            preview: text.map(crate::mime::parse::clean_preview),
             attachments,
         }
     }
@@ -2253,8 +2237,9 @@ mod tests {
                 )
             };
             c.execute("UPDATE messages SET text_state = 1 WHERE id = ?1", [id])?;
-            reload_texts(c)?;
+            assert_eq!(reload_texts(c, 0, 10)?, Some(id));
             assert_eq!(state(c)?, 0);
+            assert_eq!(reload_texts(c, id, 10)?, None);
             let body = BodyRow {
                 text: Some("old".into()),
                 html: None,
@@ -2263,7 +2248,7 @@ mod tests {
             };
             save_body(c, id, &body, b"raw")?;
             c.execute("UPDATE messages SET text_state = 1 WHERE id = ?1", [id])?;
-            reload_texts(c)?;
+            reload_texts(c, 0, 10)?;
             assert_eq!(state(c)?, 1);
             assert!(preview_sources(c, 0, 10)?.is_empty());
             assert_eq!(stored_messages(c, 0, 10)?, vec![(id, b"raw".to_vec())]);

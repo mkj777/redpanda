@@ -480,11 +480,31 @@ fn text(account: usize, m: &Mail) -> String {
     s
 }
 
+/// The plain part of every fourth newsletter is what a careless tool made of the HTML: a number
+/// from a setting for Outlook, empty lines and unfilled fields, for longer than the sync reads at
+/// first. Nobody who opens the mail sees any of it.
+fn plain_part(account: usize, m: &Mail) -> String {
+    let mut s = text(account, m);
+    if kind(m.no) == Kind::Newsletter && m.no.is_multiple_of(4) {
+        s.insert_str(0, &format!("96\n{}(${{logo}})\n{0}", " \n  \n".repeat(400)));
+    }
+    s
+}
+
 fn html(account: usize, m: &Mail, newsletter: bool) -> String {
     let text = text(account, m);
     let mut s = String::with_capacity(text.len() * 3);
     s.push_str("<html><head><style>body{font-family:Arial,sans-serif}.b{padding:12px;color:#333333}</style></head><body>");
     if newsletter {
+        // The line for the list, which is not shown in the mail, and the padding after it.
+        write!(
+            s,
+            "<!--[if mso]><xml><o:PixelsPerInch>96</o:PixelsPerInch></xml><![endif]--><div style=\"display:none;max-height:0;overflow:hidden\">Ausgabe {} 4711-{}{}</div>",
+            m.no,
+            m.no * 7,
+            "&#847;&zwnj;&nbsp;".repeat(30)
+        )
+        .unwrap();
         // Nested tables with inline styles, the way newsletters are built.
         for (i, part) in text.split("\n\n").cycle().take(40).enumerate() {
             write!(
@@ -505,7 +525,8 @@ fn html(account: usize, m: &Mail, newsletter: bool) -> String {
 fn quoted_printable(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + s.len() / 8);
     let mut line = 0;
-    for b in s.bytes() {
+    let bytes = s.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
         if b == b'\n' {
             out.push_str("\r\n");
             line = 0;
@@ -515,7 +536,8 @@ fn quoted_printable(s: &str) -> String {
             out.push_str("=\r\n");
             line = 0;
         }
-        if (b.is_ascii_graphic() || b == b' ') && b != b'=' {
+        let last = b == b' ' && bytes.get(i + 1) == Some(&b'\n');
+        if (b.is_ascii_graphic() || b == b' ') && b != b'=' && !last {
             out.push(b as char);
             line += 1;
         } else {
@@ -543,7 +565,7 @@ pub fn part(account: usize, m: &Mail, section: &str) -> String {
     let news = kind(m.no) == Kind::Newsletter;
     match (kind(m.no), section) {
         (Kind::Plain, "1") | (Kind::Html | Kind::Newsletter, "1") | (Kind::WithFile, "1.1") => {
-            quoted_printable(&text(account, m))
+            quoted_printable(&plain_part(account, m))
         }
         (Kind::Html | Kind::Newsletter, "2") | (Kind::WithFile, "1.2") => {
             quoted_printable(&html(account, m, news))
