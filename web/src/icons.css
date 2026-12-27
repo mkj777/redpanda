@@ -15,12 +15,6 @@
   transform-origin: center;
 }
 
-.icon-download {
-  --main-motion: mail-delivery;
-  --side-motion: tray-catch;
-  --icon-duration: 1.65s;
-}
-
 .icon-inbox {
   --main-motion: letter-peek;
   --side-motion: envelope-swing;
@@ -39,7 +33,44 @@
   --icon-duration: 1.25s;
 }
 
+.download-orbit {
+  transform-origin: 14px 14px;
+  animation: download-orbit var(--download-duration) cubic-bezier(.39, .03, .44, 1) both;
+}
+.download-flight {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: download-flight var(--download-duration) ease-in-out both;
+}
+.download-trail {
+  opacity: 0;
+  stroke-dasharray: .18 .82;
+  transform-origin: 14px 14px;
+  transform: rotate(-166deg);
+  animation: download-trail var(--download-duration) ease-in-out both;
+}
+.download-stem {
+  animation: download-stem var(--download-duration) ease-in-out both;
+}
+.download-tip {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: download-fold var(--download-duration) cubic-bezier(.24, .67, .37, 1) both;
+}
+.download-tray {
+  animation: download-tray var(--download-duration) ease-in-out both;
+}
+.download-letter {
+  opacity: 0;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: download-outline var(--download-duration) ease-out both;
+}
+
 @media (prefers-reduced-motion: no-preference) {
+  .icon-control:is(:focus-visible, :active) .icon-download {
+    --download-duration: 1.12s;
+  }
   .icon-control:is(:focus-visible, :active) .glyph-main {
     animation: var(--main-motion) var(--icon-duration) ease-in-out;
   }
@@ -49,6 +80,9 @@
 }
 
 @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .icon-control:hover .icon-download {
+    --download-duration: 1.12s;
+  }
   .icon-control:hover .glyph-main {
     animation: var(--main-motion) var(--icon-duration) ease-in-out infinite;
   }
@@ -57,21 +91,38 @@
   }
 }
 
-/* The letter turns on a small arc before the tray catches it. */
-@keyframes mail-delivery {
-  0% { transform: translate(0, 0) rotate(0) rotateY(0); }
-  16% { transform: translate(-2px, -1.7px) rotate(-17deg) rotateY(35deg); }
-  35% { transform: translate(2.1px, -2.2px) rotate(15deg) rotateY(255deg); }
-  53% { transform: translate(.3px, 4px) rotate(6deg) rotateY(360deg); }
-  67% { transform: translate(0, -.8px) rotate(-5deg) rotateY(360deg); }
-  82%, 100% { transform: translate(0, 0) rotate(0) rotateY(360deg); }
+/* The arrow makes one lap, then its tip becomes the envelope flap. */
+@keyframes download-orbit {
+  0%, 16% { transform: rotate(0deg); }
+  70%, 100% { transform: rotate(360deg); }
 }
-
-@keyframes tray-catch {
-  0%, 39%, 100% { transform: none; }
-  54% { transform: translateY(1.7px) scale(1.14, .83); }
-  69% { transform: translateY(-.55px) scale(.96, 1.08); }
-  82% { transform: none; }
+@keyframes download-flight {
+  0%, 100% { transform: none; }
+  16%, 70% { transform: translateY(-10.5px) rotate(-90deg) scale(.66); }
+  86% { transform: translateY(.4px); }
+}
+@keyframes download-trail {
+  0%, 19%, 75%, 100% { opacity: 0; }
+  31%, 57% { opacity: .56; }
+}
+@keyframes download-stem {
+  0%, 71% { opacity: 1; }
+  87%, 100% { opacity: 0; }
+}
+@keyframes download-fold {
+  0%, 72% { transform: none; }
+  91% { transform: translateY(-3px) scaleX(1.51); }
+  100% { transform: translateY(-2.5px) scaleX(1.45); }
+}
+@keyframes download-tray {
+  0%, 13% { opacity: 1; transform: none; }
+  28%, 69% { opacity: .28; transform: translateY(.6px); }
+  91%, 100% { opacity: 0; transform: translateY(-1.6px); }
+}
+@keyframes download-outline {
+  0%, 71% { opacity: 0; stroke-dashoffset: 1; }
+  83% { opacity: 1; }
+  100% { opacity: 1; stroke-dashoffset: 0; }
 }
 
 @keyframes letter-peek {

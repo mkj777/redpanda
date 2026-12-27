@@ -3,11 +3,15 @@ import "./icons.css";
 const artwork = {
   download: (
     <>
-      <g className="glyph-main">
-        <rect x="7.5" y="3.7" width="13" height="9.5" rx="3" />
-        <path d="m8.6 5.2 3.8 3.1a2.5 2.5 0 0 0 3.2 0l3.8-3.1" />
+      <path className="download-tray" d="M4.8 18.5v1.3a4 4 0 0 0 4 4h10.4a4 4 0 0 0 4-4v-1.3" />
+      <rect className="download-letter" x="4.6" y="6.8" width="18.8" height="15.4" rx="3.7" pathLength="1" />
+      <g className="download-orbit">
+        <circle className="download-trail" cx="14" cy="14" r="13" pathLength="1" strokeWidth="1.25" />
+        <g className="download-flight">
+          <path className="download-stem" d="M14 4.4v11.2" />
+          <path className="download-tip" d="m8.7 11 3.7 4.5a2.1 2.1 0 0 0 3.2 0l3.7-4.5" />
+        </g>
       </g>
-      <path className="glyph-side" d="M4.6 17.4v2a4 4 0 0 0 4 4h10.8a4 4 0 0 0 4-4v-2" />
     </>
   ),
   inbox: (
