@@ -30,6 +30,14 @@ describe("mail store", () => {
     expect(useMail.getState().selectedId).toBe(3);
   });
 
+  it("does not count a mail selected for a removed one as clicked", () => {
+    useMail.getState().select(2);
+    useMail.getState().dropFromList([3]);
+    expect(useMail.getState().byKey).toBe(false);
+    useMail.getState().dropFromList([2]);
+    expect(useMail.getState().byKey).toBe(true);
+  });
+
   it("falls back to the previous message at the end of the list", () => {
     useMail.setState({ selectedId: 4 });
     useMail.getState().dropFromList([4, 3]);
@@ -133,6 +141,94 @@ describe("mail store", () => {
     expect(useMail.getState().selectedId).toBe(4);
     s.selectRelative(-10);
     expect(useMail.getState().selectedId).toBe(1);
+  });
+});
+
+describe("changes to rows", () => {
+  const rows = (seen: boolean[]) => seen.map((s, i) => ({ ...msg(i + 1), seen: s }));
+  const deferred = () => {
+    let resolve!: () => void;
+    let reject!: (e: unknown) => void;
+    const promise = new Promise<void>((a, b) => ((resolve = a), (reject = b)));
+    return { promise, resolve, reject };
+  };
+  const seen = () => useMail.getState().messages.map((m) => m.seen);
+  const tick = () => new Promise((r) => setTimeout(r));
+  let stored: MessageSummary[];
+
+  beforeEach(() => {
+    stored = rows([false, false]);
+    vi.spyOn(api, "listMessages").mockImplementation(async () => ({ items: structuredClone(stored), hasMore: false }));
+    useMail.setState({ view: { kind: "unified", which: "inbox" }, messages: rows([false, false]), selectedId: 1, picked: [] });
+    return () => vi.restoreAllMocks();
+  });
+
+  it("show at once and survive a list read before they were saved", async () => {
+    const save = deferred();
+    const done = useMail.getState().change([1], { seen: true }, () => save.promise);
+    expect(seen()).toEqual([true, false]);
+    await useMail.getState().refreshList();
+    expect(seen()).toEqual([true, false]);
+    stored = rows([true, false]);
+    save.resolve();
+    await done;
+    await useMail.getState().refreshList();
+    expect(seen()).toEqual([true, false]);
+  });
+
+  it("go back when saving fails", async () => {
+    const save = deferred();
+    const done = useMail.getState().change([1], { seen: true }, () => save.promise);
+    save.reject(new Error("no"));
+    await expect(done).rejects.toThrow("no");
+    expect(seen()).toEqual([false, false]);
+    const gone = useMail.getState().change([2], { gone: true }, () => Promise.reject(new Error("no")));
+    expect(useMail.getState().messages).toHaveLength(1);
+    await expect(gone).rejects.toThrow("no");
+    expect(useMail.getState().messages).toHaveLength(2);
+  });
+
+  it("are saved in the order they were made, the last one shows", async () => {
+    const order: string[] = [];
+    const first = deferred();
+    const a = useMail.getState().change([1], { seen: true }, () => (order.push("a"), first.promise));
+    const b = useMail.getState().change([1], { seen: false }, async () => void order.push("b"));
+    expect(seen()).toEqual([false, false]);
+    await tick();
+    expect(order).toEqual(["a"]);
+    first.resolve();
+    await Promise.all([a, b]);
+    expect(order).toEqual(["a", "b"]);
+    expect(seen()).toEqual([false, false]);
+  });
+
+  it("make a list read across the save be read again", async () => {
+    const save = deferred();
+    const list = deferred();
+    const old = rows([false, false]);
+    vi.mocked(api.listMessages).mockImplementationOnce(async () => {
+      await list.promise;
+      return { items: old, hasMore: false };
+    });
+    const refresh = useMail.getState().refreshList();
+    const done = useMail.getState().change([1], { seen: true }, () => save.promise);
+    stored = rows([true, false]);
+    save.resolve();
+    await done;
+    list.resolve();
+    await refresh;
+    await tick();
+    expect(seen()).toEqual([true, false]);
+  });
+
+  it("keep the objects of rows that did not change", async () => {
+    const [first] = useMail.getState().messages;
+    stored = rows([false, true]);
+    await useMail.getState().refreshList();
+    expect(useMail.getState().messages[0]).toBe(first);
+    const { messages } = useMail.getState();
+    await useMail.getState().refreshList();
+    expect(useMail.getState().messages).toBe(messages);
   });
 });
 

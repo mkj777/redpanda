@@ -147,7 +147,7 @@ impl SyncManager {
     }
 
     pub fn start_all(&self) -> Result<()> {
-        let accounts = self.core.db.with(|c| queries::list_accounts(c))?;
+        let accounts = self.core.db.read(queries::list_accounts)?;
         for a in accounts {
             self.start(&a.id);
         }
@@ -277,6 +277,14 @@ impl SyncManager {
             .map_err(|_| AppError::Other("sync worker stopped".into()))?
     }
 
+    /// To be called before messages that a job will move or delete are removed from the database, so
+    /// that a sync under way does not bring them back.
+    pub fn removing(&self, account_id: &str, folder_id: i64, uids: impl Iterator<Item = u32>) {
+        if let Some((_, actions)) = self.jobs_tx(account_id) {
+            actions.removing(folder_id, uids);
+        }
+    }
+
     /// A handle for queueing jobs from a spawned task.
     pub fn sender(&self, account_id: &str) -> Option<impl Fn(Job) + Send + 'static> {
         let (tx, actions) = self.jobs_tx(account_id)?;
@@ -343,7 +351,7 @@ async fn run_job(conn: &mut Conn, job: &Job) -> Result<bool> {
             .await
             .map(|_| true),
         Job::Expunge { folder_id, uids } => engine::expunge_uids(conn, *folder_id, uids).await.map(|_| true),
-        Job::LoadOlder { folder_id } => engine::load_older(conn, *folder_id, engine::OLDER_BATCH).await,
+        Job::LoadOlder { folder_id } => engine::load_older(conn, *folder_id, engine::OLDER_BATCH, true).await,
         Job::SyncFolder { folder_id } => engine::sync_folder_by_id(conn, *folder_id).await,
         Job::CreateFolder { path } => engine::create_folder(conn, path).await.map(|_| true),
         Job::Append {
@@ -382,7 +390,10 @@ async fn interactive_worker(
                 // Undo the optimistic local change.
                 match &job {
                     Job::Move { folder_id, uids, .. } | Job::Expunge { folder_id, uids } => {
-                        let _ = engine::refetch_uids(&mut conn, *folder_id, uids).await;
+                        conn.actions.restored(*folder_id, uids);
+                        if engine::refetch_uids(&mut conn, *folder_id, uids).await.is_err() {
+                            conn.actions.not_restored(*folder_id);
+                        }
                     }
                     Job::SetFlag { folder_id, .. } => undo_flags = Some(*folder_id),
                     _ => {}
@@ -539,7 +550,7 @@ async fn search_worker(mut conn: Conn, mut rx: mpsc::UnboundedReceiver<SearchReq
 }
 
 async fn refresh_aliases(core: &Core, account_id: &str) {
-    let res = match core.db.with(|c| queries::get_account(c, account_id)) {
+    let res = match core.db.read(|c| queries::get_account(c, account_id)) {
         Ok(account) => accounts::aliases::refresh(core, &account).await,
         Err(e) => Err(e),
     };
@@ -591,7 +602,7 @@ async fn idle_session(core: &Arc<Core>, account_id: &str, bg: &mpsc::UnboundedSe
     let inbox = loop {
         if let Some(f) = core
             .db
-            .with(|c| queries::folder_by_role(c, account_id, "inbox"))?
+            .read(|c| queries::folder_by_role(c, account_id, "inbox"))?
         {
             break f;
         }
@@ -600,7 +611,7 @@ async fn idle_session(core: &Arc<Core>, account_id: &str, bg: &mpsc::UnboundedSe
             return Ok(());
         }
     };
-    let account = core.db.with(|c| queries::get_account(c, account_id))?;
+    let account = core.db.read(|c| queries::get_account(c, account_id))?;
     let (mut session, caps) = imap_conn::open_session(core, &account).await?;
     if !caps.idle {
         let _ = session.logout().await;
@@ -635,11 +646,12 @@ async fn idle_session(core: &Arc<Core>, account_id: &str, bg: &mpsc::UnboundedSe
         session = tokio::time::timeout(IDLE_COMMAND_TIMEOUT, idle.done()).await??;
         imap_conn::drain_unsolicited(&mut session);
         if let async_imap::extensions::idle::IdleResponse::NewData(_) = response {
-            // Let a burst of changes settle before syncing.
-            tokio::time::sleep(Duration::from_millis(500)).await;
             if bg.send(BgCmd::SyncFolder(inbox.id)).is_err() {
                 return Ok(());
             }
+            // Let the rest of a burst arrive. What does so before the next round is reported on
+            // its first command, see above.
+            tokio::time::sleep(Duration::from_millis(500)).await;
             // Some servers replace a new message shortly after delivering it (a filter or label
             // applied late). A second look catches that even when the change arrives between two
             // IDLE rounds, where its notification is not seen.

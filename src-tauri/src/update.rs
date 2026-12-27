@@ -35,7 +35,7 @@ pub struct UpdateStatus {
 pub struct Updates(Mutex<Option<Update>>);
 
 fn supported() -> bool {
-    !cfg!(debug_assertions)
+    !cfg!(debug_assertions) && crate::profile().is_none()
 }
 
 pub fn status(app: &AppHandle) -> UpdateStatus {

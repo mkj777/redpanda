@@ -2,12 +2,13 @@
 
 use std::collections::{HashMap, HashSet};
 
+use async_imap::imap_proto::types::{MailboxDatum, Response, Status as ImapStatus, StatusAttribute};
 use async_imap::types::{Name, NameAttribute};
 use base64::Engine;
 
-use super::imap_conn::{collect, Session};
+use super::imap_conn::{collect, Caps, Session};
 use crate::core::Core;
-use crate::error::Result;
+use crate::error::{AppError, Result};
 use crate::model::Account;
 use crate::store::queries::{self, FolderRow, FolderUpsert};
 
@@ -170,48 +171,187 @@ fn depth_of(segments: &[&str], delim: &Option<String>, paths: &HashSet<&str>) ->
         .count() as u32
 }
 
-pub async fn sync_folder_list(
-    core: &Core,
-    session: &mut Session,
-    account: &Account,
-) -> Result<Vec<FolderRow>> {
-    let names: Vec<Name> = collect(session.list(Some(""), Some("*")).await?).await?;
-    let raw: Vec<(String, Option<String>, Vec<NameAttribute<'static>>)> = names
-        .iter()
-        .map(|n| {
-            (
-                n.name().to_string(),
-                n.delimiter().map(str::to_string),
-                n.attributes()
+/// A folder's numbers on the server.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Status {
+    pub messages: Option<u32>,
+    pub unseen: Option<u32>,
+    pub uidnext: Option<u32>,
+    pub uidvalidity: Option<u32>,
+    pub highestmodseq: Option<u64>,
+}
+
+const STATUS_ITEMS: &str = "(MESSAGES UNSEEN UIDNEXT UIDVALIDITY HIGHESTMODSEQ)";
+
+impl Status {
+    /// Whether nothing happened in the folder since the last sync. Every new message raises
+    /// UIDNEXT, every deletion then lowers the number of messages, and every changed flag raises
+    /// HIGHESTMODSEQ.
+    pub fn is_unchanged(&self, f: &FolderRow) -> bool {
+        self.uidvalidity.is_some()
+            && self.uidvalidity == f.uidvalidity
+            && self.uidnext.is_some()
+            && self.uidnext == f.uidnext
+            && self.highestmodseq.is_some_and(|m| m > 0)
+            && self.highestmodseq == f.highestmodseq
+            && self.messages.map(i64::from) == Some(f.total)
+            && self.unseen.map(i64::from) == Some(f.unread)
+    }
+
+    fn set(&mut self, a: &StatusAttribute) {
+        match a {
+            StatusAttribute::Messages(n) => self.messages = Some(*n),
+            StatusAttribute::Unseen(n) => self.unseen = Some(*n),
+            StatusAttribute::UidNext(n) => self.uidnext = Some(*n),
+            StatusAttribute::UidValidity(n) => self.uidvalidity = Some(*n),
+            StatusAttribute::HighestModSeq(n) => self.highestmodseq = Some(*n),
+            _ => {}
+        }
+    }
+}
+
+/// Asks for the numbers of one folder. `None` when the server refuses, which a SELECT then
+/// explains better.
+pub async fn status(session: &mut Session, path: &str) -> Result<Option<Status>> {
+    match session.status(path, STATUS_ITEMS).await {
+        Ok(mb) => Ok(Some(Status {
+            messages: Some(mb.exists),
+            unseen: mb.unseen,
+            uidnext: mb.uid_next,
+            uidvalidity: mb.uid_validity,
+            highestmodseq: mb.highest_modseq,
+        })),
+        Err(async_imap::error::Error::No(_) | async_imap::error::Error::Bad(_)) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub struct FolderList {
+    pub folders: Vec<FolderRow>,
+    /// By path, from a server that sends them along with the list.
+    pub status: HashMap<String, Status>,
+    /// A folder came, went or was renamed.
+    pub changed: bool,
+}
+
+type RawName = (String, Option<String>, Vec<NameAttribute<'static>>);
+
+/// LIST with the numbers of every folder in the same answer (RFC 5819).
+async fn list_with_status(session: &mut Session) -> Result<(Vec<RawName>, HashMap<String, Status>)> {
+    let tag = session
+        .run_command(format!("LIST \"\" \"*\" RETURN (STATUS {STATUS_ITEMS})"))
+        .await?;
+    let (mut names, mut status) = (Vec::new(), HashMap::<String, Status>::new());
+    loop {
+        let Some(response) = session.read_response().await else {
+            return Err(AppError::Network("server closed the connection".into()));
+        };
+        let response = response.map_err(async_imap::error::Error::Io)?;
+        match response.parsed() {
+            Response::MailboxData(MailboxDatum::List {
+                name_attributes,
+                delimiter,
+                name,
+            }) => names.push((
+                name.to_string(),
+                delimiter.as_ref().map(|d| d.to_string()),
+                name_attributes
                     .iter()
                     .cloned()
                     .map(NameAttribute::into_owned)
                     .collect(),
-            )
+            )),
+            Response::MailboxData(MailboxDatum::Status {
+                mailbox,
+                status: items,
+            }) => {
+                let s = status.entry(mailbox.to_string()).or_default();
+                items.iter().for_each(|a| s.set(a));
+            }
+            Response::Done {
+                tag: done,
+                status,
+                information,
+                ..
+            } if *done == tag => {
+                if *status == ImapStatus::Ok {
+                    break;
+                }
+                return Err(AppError::Imap(
+                    information.as_deref().unwrap_or("LIST failed").to_string(),
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok((names, status))
+}
+
+pub async fn sync_folder_list(
+    core: &Core,
+    session: &mut Session,
+    account: &Account,
+    caps: Caps,
+) -> Result<FolderList> {
+    let mut answer = None;
+    if caps.list_status && caps.condstore {
+        match list_with_status(session).await {
+            Ok(a) => answer = Some(a),
+            // Refused, the plain list below works everywhere.
+            Err(AppError::Imap(msg)) => tracing::info!(account = %account.id, "no folder status: {msg}"),
+            Err(e) => return Err(e),
+        }
+    }
+    let (raw, status) = match answer {
+        Some(a) => a,
+        None => {
+            let names: Vec<Name> = collect(session.list(Some(""), Some("*")).await?).await?;
+            let raw = names
+                .iter()
+                .map(|n| {
+                    (
+                        n.name().to_string(),
+                        n.delimiter().map(str::to_string),
+                        n.attributes()
+                            .iter()
+                            .cloned()
+                            .map(NameAttribute::into_owned)
+                            .collect(),
+                    )
+                })
+                .collect();
+            (raw, HashMap::new())
+        }
+    };
+    let listed = classify(&raw);
+    let wanted: Vec<FolderUpsert> = listed
+        .iter()
+        .map(|f| FolderUpsert {
+            path: &f.path,
+            name: &f.name,
+            depth: f.depth,
+            role: f.role,
+            hidden: f.hidden,
         })
         .collect();
-    let listed = classify(&raw);
-    core.db.with(|c| {
-        let tx = c.transaction()?;
-        let mut keep = Vec::new();
-        for f in &listed {
-            keep.push(queries::upsert_folder(
-                &tx,
-                &account.id,
-                &FolderUpsert {
-                    path: &f.path,
-                    name: &f.name,
-                    depth: f.depth,
-                    role: f.role,
-                    hidden: f.hidden,
-                },
-            )?);
-        }
-        queries::delete_folders_except(&tx, &account.id, &keep)?;
-        tx.commit()?;
-        Ok(())
-    })?;
-    core.db.with(|c| queries::folder_rows(c, &account.id))
+    let changed = !core.db.read(|c| queries::folders_are(c, &account.id, &wanted))?;
+    if changed {
+        core.db.with(|c| {
+            let tx = c.transaction()?;
+            let mut keep = Vec::new();
+            for f in &wanted {
+                keep.push(queries::upsert_folder(&tx, &account.id, f)?);
+            }
+            queries::delete_folders_except(&tx, &account.id, &keep)?;
+            tx.commit()?;
+            Ok(())
+        })?;
+    }
+    Ok(FolderList {
+        folders: core.db.read(|c| queries::folder_rows(c, &account.id))?,
+        status,
+        changed,
+    })
 }
 
 #[cfg(test)]

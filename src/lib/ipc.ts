@@ -267,8 +267,16 @@ export const api = {
     call<void>("update_account", { accountId, displayName, color }),
   removeAccount: (accountId: string) => call<void>("remove_account", { accountId }),
   listFolders: (threads: boolean) => call<FolderList>("list_folders", { threads }),
-  listMessages: (view: ListView, offset: number, limit: number, threads: boolean) =>
-    call<MessagePage>("list_messages", { view, offset, limit, threads }),
+  /** `after` is the last row there is already. The next ones are found from there without counting
+   * through those before, and mail that came in on top meanwhile does not shift them. */
+  listMessages: (view: ListView, offset: number, limit: number, threads: boolean, after: MessageSummary | null = null) =>
+    call<MessagePage>("list_messages", {
+      view,
+      offset,
+      limit,
+      threads,
+      after: after && { date: after.date, id: after.id },
+    }),
   openFolder: (folderId: number) => call<void>("open_folder", { folderId }),
   syncNow: (accountId?: string) => call<void>("sync_now", { accountId: accountId ?? null }),
   loadOlder: (folderId: number) => call<boolean>("load_older", { folderId }),
@@ -436,6 +444,8 @@ type Events = {
   "action:failed": ActionFailed;
   "titlebar:maximize": CaptionState;
   "ui:compose": null;
+  /** The window was brought to the front, or put away into the notification area. */
+  "ui:visible": boolean;
   "ui:mailto": Mailto;
   "mcp:changed": { enabled: boolean };
   "update:available": UpdateInfo;

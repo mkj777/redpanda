@@ -13,7 +13,7 @@ import {
   Star,
   Trash2,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode, type SyntheticEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { useShallow } from "zustand/react/shallow";
 import type { MessageSummary } from "@/lib/ipc";
@@ -79,22 +79,50 @@ function MoveSub({ msgs }: { msgs: MessageSummary[] }) {
 
 /** What an action on this row applies to: every selected mail if it is one of several, else
  * the row alone. */
+export function rowTargets(m: MessageSummary, s = useMail.getState()) {
+  if (s.picked.length < 2 || !s.picked.includes(m.id)) return [m];
+  const picked = new Set(s.picked);
+  return s.messages.filter((x) => picked.has(x.id));
+}
+
 export function useRowTargets(m: MessageSummary) {
-  return useMail(
-    useShallow((s) => {
-      if (s.picked.length < 2 || !s.picked.includes(m.id)) return [m];
-      // Every row runs this on each store change, so no list search per mail.
-      const picked = new Set(s.picked);
-      return s.messages.filter((x) => picked.has(x.id));
-    }),
+  return useMail(useShallow((s) => rowTargets(m, s)));
+}
+
+/** The right-click menu of the messages in the list around it, one for all of them. It acts on the
+ * message clicked, which need not be the one that is open, or on all selected ones if it is one of
+ * several. `onRow` hears which row it is open for. */
+export function MessageContextMenu({ onRow, children }: { onRow: (id: number | null) => void; children: ReactNode }) {
+  // Counts the clicks, so a menu that is open already opens anew at the next one.
+  const [at, setAt] = useState<{ id: number; click: number } | null>(null);
+  const m = useMail((s) => s.messages.find((x) => x.id === at?.id));
+  const pick = (e: SyntheticEvent) => {
+    const row = (e.target as Element).closest<HTMLElement>("[data-id]");
+    // Between and below the rows there is no menu.
+    if (!row) return e.preventDefault();
+    const id = Number(row.dataset.id);
+    setAt((now) => ({ id, click: (now?.click ?? 0) + 1 }));
+    onRow(id);
+    // A right click outside the selection is about that row alone, so the selection goes.
+    if (!useMail.getState().picked.includes(id)) useMail.getState().clearPicked();
+  };
+  return (
+    // Not modal, so a right-click on another message opens its menu straight away.
+    <Ctx.Root modal={false} onOpenChange={(open) => !open && onRow(null)}>
+      <Ctx.Trigger asChild onContextMenu={pick}>
+        {children}
+      </Ctx.Trigger>
+      <Ctx.Portal>
+        <Ctx.Content key={at?.click} collisionPadding={8} className={panel}>
+          {m && <MenuItems m={m} />}
+        </Ctx.Content>
+      </Ctx.Portal>
+    </Ctx.Root>
   );
 }
 
-/** The right-click menu of a message in the list. It acts on the message clicked, which need
- * not be the one that is open, or on all selected ones if it is one of several. */
-export function MessageContextMenu({ m, children }: { m: MessageSummary; children: ReactNode }) {
+function MenuItems({ m }: { m: MessageSummary }) {
   const { t } = useTranslation();
-  const clearPicked = useMail((s) => s.clearPicked);
   const msgs = useRowTargets(m);
   // The one spam action all of them offer, if they agree.
   const spam = useMail((s) => {
@@ -102,17 +130,7 @@ export function MessageContextMenu({ m, children }: { m: MessageSummary; childre
     return actions.size === 1 ? [...actions][0] : null;
   });
   return (
-    // Not modal, so a right-click on another message opens its menu straight away.
-    <Ctx.Root
-      modal={false}
-      onOpenChange={(open) => {
-        // A right click outside the selection is about that row alone, so the selection goes.
-        if (open && !useMail.getState().picked.includes(m.id)) clearPicked();
-      }}
-    >
-      <Ctx.Trigger asChild>{children}</Ctx.Trigger>
-      <Ctx.Portal>
-        <Ctx.Content collisionPadding={8} className={panel}>
+    <>
           {msgs.length === 1 && (
             <>
               <Item icon={<Reply size={14} />} label={t("action.reply")} onSelect={() => reply("reply", m)} />
@@ -149,8 +167,6 @@ export function MessageContextMenu({ m, children }: { m: MessageSummary; childre
             />
           )}
           <Item icon={<Trash2 size={14} />} label={t("action.delete")} onSelect={() => remove(msgs)} />
-        </Ctx.Content>
-      </Ctx.Portal>
-    </Ctx.Root>
+    </>
   );
 }

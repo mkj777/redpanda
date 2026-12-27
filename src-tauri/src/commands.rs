@@ -11,6 +11,7 @@ use crate::model::*;
 use crate::service::{
     AccountView, AddedAccount, App, AppSettings, FlagKind, FolderList, NewAccountInput, OAuthStatus,
 };
+use crate::store::list::Place;
 
 type AppState<'a> = State<'a, Arc<App>>;
 
@@ -23,8 +24,9 @@ fn opener(app: &AppHandle) -> impl FnOnce(&str) -> Result<()> + '_ {
 }
 
 #[tauri::command]
-pub fn list_accounts(state: AppState<'_>) -> Result<Vec<AccountView>> {
-    state.list_accounts()
+pub async fn list_accounts(state: AppState<'_>) -> Result<Vec<AccountView>> {
+    let app = state.inner().clone();
+    blocking(move || app.list_accounts()).await
 }
 
 #[tauri::command]
@@ -62,44 +64,52 @@ pub fn cancel_oauth(state: AppState<'_>) {
 }
 
 #[tauri::command]
-pub fn update_account(
+pub async fn update_account(
     state: AppState<'_>,
     account_id: String,
     display_name: String,
     color: String,
 ) -> Result<()> {
-    state.update_account(&account_id, &display_name, &color)
+    let app = state.inner().clone();
+    blocking(move || app.update_account(&account_id, &display_name, &color)).await
 }
 
 #[tauri::command]
-pub fn remove_account(state: AppState<'_>, account_id: String) -> Result<()> {
-    state.remove_account(&account_id)
+pub async fn remove_account(state: AppState<'_>, account_id: String) -> Result<()> {
+    let app = state.inner().clone();
+    blocking(move || app.remove_account(&account_id)).await
 }
 
 #[tauri::command]
-pub fn list_folders(app: AppHandle, state: AppState<'_>, threads: bool) -> Result<FolderList> {
+pub async fn list_folders(app: AppHandle, state: AppState<'_>, threads: bool) -> Result<FolderList> {
     // Also true on the first call after start, when the saved setting differs from the default.
     // The tooltip sends no event, so this cannot loop back into a refresh.
     if state.set_threads(threads) {
-        crate::tray::update_tooltip(&app);
+        crate::tray::schedule_tooltip(&app);
     }
-    state.list_folders(threads)
+    let app = state.inner().clone();
+    blocking(move || app.list_folders(threads)).await
 }
 
 #[tauri::command]
-pub fn list_messages(
+pub async fn list_messages(
     state: AppState<'_>,
     view: View,
+    after: Option<Place>,
     offset: u32,
     limit: u32,
     threads: bool,
 ) -> Result<MessagePage> {
-    state.list_messages(&view, offset, limit, threads)
+    // The rows before `after` count already.
+    let offset = if after.is_some() { 0 } else { offset };
+    let app = state.inner().clone();
+    blocking(move || app.list_messages_after(&view, after, offset, limit, threads)).await
 }
 
 #[tauri::command]
-pub fn open_folder(state: AppState<'_>, folder_id: i64) -> Result<()> {
-    state.open_folder(folder_id)
+pub async fn open_folder(state: AppState<'_>, folder_id: i64) -> Result<()> {
+    let app = state.inner().clone();
+    blocking(move || app.open_folder(folder_id)).await
 }
 
 #[tauri::command]
@@ -151,39 +161,50 @@ pub fn system_theme() -> &'static str {
 }
 
 #[tauri::command]
-pub fn get_thread(state: AppState<'_>, id: i64) -> Result<Vec<MessageSummary>> {
-    state.get_thread(id)
+pub async fn get_thread(state: AppState<'_>, id: i64) -> Result<Vec<MessageSummary>> {
+    let app = state.inner().clone();
+    blocking(move || app.get_thread(id)).await
 }
 
 #[tauri::command]
-pub fn set_flags(
+pub async fn set_flags(
     state: AppState<'_>,
     ids: Vec<i64>,
     flag: FlagKind,
     value: bool,
     view: Option<View>,
 ) -> Result<()> {
-    state.set_flags(&ids, flag, value, view.as_ref())
+    let app = state.inner().clone();
+    blocking(move || app.set_flags(&ids, flag, value, view.as_ref())).await
 }
 
 #[tauri::command]
-pub fn move_messages(state: AppState<'_>, ids: Vec<i64>, target_folder_id: i64, threads: bool) -> Result<()> {
-    state.move_messages(&ids, target_folder_id, threads)
+pub async fn move_messages(
+    state: AppState<'_>,
+    ids: Vec<i64>,
+    target_folder_id: i64,
+    threads: bool,
+) -> Result<()> {
+    let app = state.inner().clone();
+    blocking(move || app.move_messages(&ids, target_folder_id, threads)).await
 }
 
 #[tauri::command]
-pub fn delete_messages(state: AppState<'_>, ids: Vec<i64>, threads: bool) -> Result<()> {
-    state.delete_messages(&ids, threads)
+pub async fn delete_messages(state: AppState<'_>, ids: Vec<i64>, threads: bool) -> Result<()> {
+    let app = state.inner().clone();
+    blocking(move || app.delete_messages(&ids, threads)).await
 }
 
 #[tauri::command]
-pub fn archive_messages(state: AppState<'_>, ids: Vec<i64>, threads: bool) -> Result<()> {
-    state.archive_messages(&ids, threads)
+pub async fn archive_messages(state: AppState<'_>, ids: Vec<i64>, threads: bool) -> Result<()> {
+    let app = state.inner().clone();
+    blocking(move || app.archive_messages(&ids, threads)).await
 }
 
 #[tauri::command]
-pub fn mark_junk(state: AppState<'_>, ids: Vec<i64>, junk: bool, threads: bool) -> Result<()> {
-    state.mark_junk(&ids, junk, threads)
+pub async fn mark_junk(state: AppState<'_>, ids: Vec<i64>, junk: bool, threads: bool) -> Result<()> {
+    let app = state.inner().clone();
+    blocking(move || app.mark_junk(&ids, junk, threads)).await
 }
 
 #[tauri::command]
@@ -192,13 +213,15 @@ pub async fn create_archive_folder(state: AppState<'_>, account_id: String) -> R
 }
 
 #[tauri::command]
-pub fn allow_remote_content(state: AppState<'_>, sender: String) -> Result<()> {
-    state.allow_remote_content(&sender)
+pub async fn allow_remote_content(state: AppState<'_>, sender: String) -> Result<()> {
+    let app = state.inner().clone();
+    blocking(move || app.allow_remote_content(&sender)).await
 }
 
 #[tauri::command]
-pub fn list_subscriptions(state: AppState<'_>) -> Result<Vec<Subscription>> {
-    state.list_subscriptions()
+pub async fn list_subscriptions(state: AppState<'_>) -> Result<Vec<Subscription>> {
+    let app = state.inner().clone();
+    blocking(move || app.list_subscriptions()).await
 }
 
 #[tauri::command]
@@ -228,8 +251,9 @@ pub async fn export_pdf(
     .await
 }
 
-/// Runs file work off the main thread, where a synchronous command would run it: a file on an
-/// offline network share can take a while, and the window would freeze meanwhile.
+/// Runs work on files or the database off the main thread, where a synchronous command would run
+/// it: a file on an offline network share can take a while, a database write waits for the sync,
+/// and the window would freeze meanwhile.
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
     tokio::task::spawn_blocking(work)
         .await
@@ -265,13 +289,15 @@ pub async fn list_downloads(state: AppState<'_>) -> Result<Vec<Download>> {
 }
 
 #[tauri::command]
-pub fn remove_download(state: AppState<'_>, id: i64) -> Result<()> {
-    state.remove_download(id)
+pub async fn remove_download(state: AppState<'_>, id: i64) -> Result<()> {
+    let app = state.inner().clone();
+    blocking(move || app.remove_download(id)).await
 }
 
 #[tauri::command]
-pub fn clear_downloads(state: AppState<'_>) -> Result<()> {
-    state.clear_downloads()
+pub async fn clear_downloads(state: AppState<'_>) -> Result<()> {
+    let app = state.inner().clone();
+    blocking(move || app.clear_downloads()).await
 }
 
 #[tauri::command]
@@ -425,28 +451,33 @@ pub async fn send_message(state: AppState<'_>, draft: Draft) -> Result<()> {
 }
 
 #[tauri::command]
-pub fn save_draft(state: AppState<'_>, draft: Draft) -> Result<i64> {
-    state.save_draft(&draft)
+pub async fn save_draft(state: AppState<'_>, draft: Draft) -> Result<i64> {
+    let app = state.inner().clone();
+    blocking(move || app.save_draft(&draft)).await
 }
 
 #[tauri::command]
-pub fn list_drafts(state: AppState<'_>) -> Result<Vec<Draft>> {
-    state.list_drafts()
+pub async fn list_drafts(state: AppState<'_>) -> Result<Vec<Draft>> {
+    let app = state.inner().clone();
+    blocking(move || app.list_drafts()).await
 }
 
 #[tauri::command]
-pub fn get_draft(state: AppState<'_>, id: i64) -> Result<Draft> {
-    state.get_draft(id)
+pub async fn get_draft(state: AppState<'_>, id: i64) -> Result<Draft> {
+    let app = state.inner().clone();
+    blocking(move || app.get_draft(id)).await
 }
 
 #[tauri::command]
-pub fn delete_draft(state: AppState<'_>, id: i64) -> Result<()> {
-    state.delete_draft(id)
+pub async fn delete_draft(state: AppState<'_>, id: i64) -> Result<()> {
+    let app = state.inner().clone();
+    blocking(move || app.delete_draft(id)).await
 }
 
 #[tauri::command]
-pub fn suggest_contacts(state: AppState<'_>, prefix: String) -> Result<Vec<Address>> {
-    state.suggest_contacts(&prefix)
+pub async fn suggest_contacts(state: AppState<'_>, prefix: String) -> Result<Vec<Address>> {
+    let app = state.inner().clone();
+    blocking(move || app.suggest_contacts(&prefix)).await
 }
 
 /// The page reports where it drew the maximize button, so the snap layout overlay can sit on it.

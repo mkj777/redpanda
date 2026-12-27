@@ -1,6 +1,8 @@
 //! The notification area icon. Closing the window hides it there, so sync and IDLE keep running.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde::Deserialize;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
@@ -42,6 +44,10 @@ impl Default for TrayTexts {
     }
 }
 
+/// Tells the frontend whether anyone can see it. The page itself does not notice that its window
+/// is hidden.
+const VISIBLE: &str = "ui:visible";
+
 struct Tray {
     icon: TrayIcon,
     open: MenuItem<Wry>,
@@ -50,6 +56,7 @@ struct Tray {
     claude: CheckMenuItem<Wry>,
     quit: MenuItem<Wry>,
     texts: Mutex<TrayTexts>,
+    tooltip: Mutex<String>,
 }
 
 pub fn install(app: &AppHandle) -> tauri::Result<()> {
@@ -123,8 +130,9 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         claude,
         quit,
         texts: Mutex::new(texts),
+        tooltip: Mutex::default(),
     });
-    update_tooltip(app);
+    schedule_tooltip(app);
     Ok(())
 }
 
@@ -148,11 +156,25 @@ pub fn set_texts(app: &AppHandle, texts: TrayTexts) {
     if let Ok(mut t) = tray.texts.lock() {
         *t = texts;
     }
-    update_tooltip(app);
+    schedule_tooltip(app);
 }
 
-/// Shows the number of unread inbox messages, called after every mail change.
-pub fn update_tooltip(app: &AppHandle) {
+/// Brings the number of unread inbox messages up to date a moment later, once for all the changes
+/// until then. Called after every mail change, and a first sync has thousands of them.
+pub fn schedule_tooltip(app: &AppHandle) {
+    static WAITING: AtomicBool = AtomicBool::new(false);
+    if WAITING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        WAITING.store(false, Ordering::SeqCst);
+        let _ = tokio::task::spawn_blocking(move || update_tooltip(&app)).await;
+    });
+}
+
+fn update_tooltip(app: &AppHandle) {
     let (Some(tray), Some(state)) = (app.try_state::<Tray>(), app.try_state::<Arc<App>>()) else {
         return;
     };
@@ -161,6 +183,12 @@ pub fn update_tooltip(app: &AppHandle) {
         Ok(t) if unread > 0 => format!("redpanda: {}", t.unread.replace("{{count}}", &unread.to_string())),
         _ => "redpanda".to_string(),
     };
+    if let Ok(mut shown) = tray.tooltip.lock() {
+        if *shown == tooltip {
+            return;
+        }
+        shown.clone_from(&tooltip);
+    }
     if let Err(e) = tray.icon.set_tooltip(Some(tooltip)) {
         tracing::warn!("could not set the tray tooltip: {e}");
     }
@@ -182,13 +210,47 @@ pub fn show_main(app: &AppHandle) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+        save_memory(&window, false);
+        let _ = app.emit(VISIBLE, true);
     }
+}
+
+/// Has the webview give back the memory it can do without while nobody sees it. redpanda sits in the
+/// notification area all day.
+#[cfg_attr(not(windows), allow(unused_variables))]
+pub fn save_memory(window: &tauri::WebviewWindow, save: bool) {
+    #[cfg(windows)]
+    let _ = window.with_webview(move |wv| {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+        };
+        use windows::core::Interface;
+        let level = if save {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+        } else {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+        };
+        // SAFETY: called on the thread of the webview, as `with_webview` does.
+        let set = || unsafe {
+            wv.controller()
+                .CoreWebView2()?
+                .cast::<ICoreWebView2_19>()?
+                .SetMemoryUsageTargetLevel(level)
+        };
+        // Older versions of WebView2 do not have it.
+        if let Err(e) = set() {
+            tracing::info!("the webview cannot save memory: {e}");
+        }
+    });
 }
 
 /// Hides the window instead of closing it. The first time a notification says so.
 pub fn hide_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
+        save_memory(&window, true);
+        let _ = app.emit(VISIBLE, false);
     }
     let first = app
         .try_state::<Arc<App>>()
