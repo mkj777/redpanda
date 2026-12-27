@@ -15,16 +15,10 @@ const artwork = {
     </>
   ),
   inbox: (
-    <>
-      <g className="glyph-main">
-        <path d="M9.3 14.8V7a2.8 2.8 0 0 1 2.8-2.8h3.8A2.8 2.8 0 0 1 18.7 7v7.8" />
-        <path d="M12.5 8.5h3" />
-      </g>
-      <g className="glyph-side">
-        <path d="m4.5 13.8 4.7-3m9.6 0 4.7 3" />
-        <path d="M4.5 13.8v5.5a4.3 4.3 0 0 0 4.3 4.3h10.4a4.3 4.3 0 0 0 4.3-4.3v-5.5l-7.7 4.1a3.8 3.8 0 0 1-3.6 0z" />
-      </g>
-    </>
+    <g className="glyph-main">
+      <rect x="4.7" y="6.6" width="18.6" height="14.8" rx="4" />
+      <path d="m6.3 9 5.3 4.6a3.7 3.7 0 0 0 4.8 0L21.7 9" />
+    </g>
   ),
   preview: (
     <>

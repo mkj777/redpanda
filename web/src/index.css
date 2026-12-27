@@ -31,18 +31,14 @@ a { color: inherit; text-decoration: none; }
   min-height: 78px;
 }
 .brand { min-height: 44px; font-size: 17px; font-weight: 650; letter-spacing: -.05em; }
-.site-header nav { gap: clamp(14px, 3vw, 42px); }
 .text-link { min-height: 44px; display: inline-flex; align-items: center; gap: .45em; font-size: 14px; font-weight: 570; }
 .text-link:hover { color: var(--accent); }
 
-.hero-scene { height: 200svh; }
-.hero-stage {
-  --scroll: 0;
-  position: sticky;
-  top: 0;
+.hero {
+  position: relative;
   display: grid;
   place-items: center;
-  height: max(100svh, 365px);
+  min-height: max(100svh, 365px);
   isolation: isolate;
   overflow: clip;
   background: #21110c;
@@ -57,7 +53,14 @@ a { color: inherit; text-decoration: none; }
     linear-gradient(180deg, #1d100bb8 0%, transparent 25% 80%, #1a120f 100%),
     radial-gradient(ellipse at 50% 43%, #21110c38, transparent 70%);
 }
-.hero-photo { display: block; transform: scale(calc(1.015 + var(--scroll) * .045)); transform-origin: 60% 82%; }
+.hero-photo { display: block; transform: scale(1.04); transform-origin: 60% 82%; }
+@media (prefers-reduced-motion: no-preference) {
+  .hero-photo { animation: hero-zoom 950ms cubic-bezier(.22, 1, .36, 1) both; }
+}
+@keyframes hero-zoom {
+  from { transform: scale(1); }
+  to { transform: scale(1.04); }
+}
 .hero-photo img {
   display: block;
   width: 100%;
@@ -69,8 +72,7 @@ a { color: inherit; text-decoration: none; }
   inset: -10%;
   background: radial-gradient(ellipse at 79% 59%, #f7a359, transparent 54%);
   mix-blend-mode: soft-light;
-  transform: translate(calc(var(--scroll) * -4%), calc(var(--scroll) * -3%));
-  opacity: calc(.12 + var(--scroll) * .2);
+  opacity: .16;
 }
 .hero-copy {
   display: grid;
@@ -227,10 +229,6 @@ h1 {
 }
 @media (max-width: 380px) {
   .shell { width: calc(100% - 32px); }
-  .site-header nav { gap: 13px; }
-  .site-header nav .action-icon { width: 18px; height: 18px; }
-  .site-github { min-width: 44px; justify-content: center; }
-  .site-github-label { display: none; }
 }
 @media (max-height: 540px) {
   .site-header { min-height: 58px; }
@@ -240,9 +238,4 @@ h1 {
   .hero-copy p { margin-top: 15px; }
   .primary-link { margin-top: 17px; }
   .hero-next { bottom: 5px; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .hero-scene { height: auto; }
-  .hero-stage { position: relative; }
-  .hero-photo, .hero-light { transform: none; }
 }

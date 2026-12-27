@@ -20,7 +20,7 @@ const features = [
 
 function ProductPreview() {
   return (
-    <section className="product shell" id="inbox" aria-labelledby="product-title">
+    <section className="product shell" id="inbox" aria-labelledby="product-title" tabIndex={-1}>
       <div className="section-lead">
         <h2 id="product-title">All your mail.<br />One window.</h2>
         <p>Bring Gmail, Outlook and any IMAP mailbox into a unified inbox, with unread and starred views across accounts.</p>
@@ -66,11 +66,8 @@ export function App() {
       <a className="skip-link" href="#main">Skip to content</a>
       <header className="shell site-header flex items-center justify-between" id="top">
         <Brand />
-        <nav className="flex items-center" aria-label="Main navigation">
-          <a className="text-link site-github" href={REPO} aria-label="GitHub">
-            <GitHubMark /> <span className="site-github-label">GitHub</span>
-          </a>
-          <a className="text-link icon-control" href="#download-options">Download <ActionIcon name="download" /></a>
+        <nav aria-label="Main navigation">
+          <a className="text-link" href={REPO}><GitHubMark /> GitHub</a>
         </nav>
       </header>
       <main id="main">
@@ -80,7 +77,6 @@ export function App() {
               {mainLabel}<ActionIcon name="download" />
             </a>
           }
-          next={<a className="hero-next text-link icon-control" href="#inbox">Explore the inbox <ActionIcon name="inbox" /></a>}
         />
         <ProductPreview />
         <section className="get-app" id="download-options" aria-labelledby="download-title">

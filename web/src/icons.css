@@ -8,7 +8,6 @@
 
 .github-mark { flex: none; }
 .primary-link .action-icon, .platform-link .action-icon, .preview-close .action-icon { width: 27px; height: 27px; }
-.site-header .action-icon { width: 22px; height: 22px; }
 
 .action-icon :is(.glyph-main, .glyph-side) {
   transform-box: fill-box;
@@ -16,9 +15,9 @@
 }
 
 .icon-inbox {
-  --main-motion: letter-peek;
-  --side-motion: envelope-swing;
-  --icon-duration: 1.8s;
+  --main-motion: inbox-wiggle;
+  --icon-duration: .53s;
+  --hover-cycles: 1;
 }
 
 .icon-preview {
@@ -84,7 +83,7 @@
     --download-duration: 1.12s;
   }
   .icon-control:hover .glyph-main {
-    animation: var(--main-motion) var(--icon-duration) ease-in-out infinite;
+    animation: var(--main-motion) var(--icon-duration) ease-in-out var(--hover-cycles, infinite);
   }
   .icon-control:hover .glyph-side {
     animation: var(--side-motion) var(--icon-duration) ease-in-out infinite;
@@ -125,21 +124,11 @@
   100% { opacity: 1; stroke-dashoffset: 0; }
 }
 
-@keyframes letter-peek {
+@keyframes inbox-wiggle {
   0%, 100% { transform: none; }
-  15% { transform: translate(0, 1.1px) rotate(-6deg); }
-  34% { transform: translate(-2px, -3.2px) rotate(-22deg); }
-  52% { transform: translate(2.6px, -4.5px) rotate(19deg); }
-  69% { transform: translate(.3px, -.7px) rotate(-6deg); }
-  83% { transform: none; }
-}
-
-@keyframes envelope-swing {
-  0%, 100% { transform: none; }
-  24% { transform: translateY(1px) rotate(9deg); }
-  52% { transform: translateY(.5px) rotate(-9deg); }
-  69% { transform: rotate(4deg); }
-  83% { transform: none; }
+  25% { transform: rotate(-10deg); }
+  52% { transform: rotate(8deg); }
+  77% { transform: rotate(-4deg); }
 }
 
 @keyframes window-open {

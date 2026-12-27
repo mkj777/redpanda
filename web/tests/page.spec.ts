@@ -1,8 +1,5 @@
-// What the page has to do, written before the page: see the PRD in the issue. How it looks is up
-// to the page. It only has to offer these hooks:
-//   data-testid="download"      the main download link at the top
-//   data-testid="scroll-scene"  the section whose length drives the scroll animation
-//   data-testid="scroll-stage"  the part inside that stays in view and changes with the scroll
+// Page behavior from issue #29 and the design revisions. The primary installer link has
+// data-testid="download" because its accessible name changes by platform.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 
@@ -44,16 +41,6 @@ async function open(page: Page, status = 200) {
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
 }
 
-/** Scrolls so that this share of the way through the scene is done. */
-async function scrollScene(page: Page, share: number) {
-  await page.getByTestId("scroll-scene").evaluate((el, share) => {
-    const top = el.getBoundingClientRect().top + window.scrollY;
-    window.scrollTo({ top: top + (el.clientHeight - window.innerHeight) * share, behavior: "instant" });
-  }, share);
-  // Smoothed scrolling may trail behind.
-  await page.waitForTimeout(1200);
-}
-
 test.describe("first impression", () => {
   test("says what redpanda is", async ({ page }) => {
     await open(page);
@@ -61,6 +48,7 @@ test.describe("first impression", () => {
     await expect(page).toHaveTitle(/redpanda/i);
     await expect(page.locator("main")).toContainText(/mail/i);
     await expect(page.getByTestId("download")).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("navigation", { name: "Main navigation" }).getByRole("link", { name: /download/i })).toHaveCount(0);
   });
 
   test("is found and shared well", async ({ page, request, baseURL }) => {
@@ -136,22 +124,47 @@ test.describe("download", () => {
   });
 });
 
-test.describe("scroll animation", () => {
-  test("keeps its stage in view and changes it with the scroll", async ({ page }) => {
+test.describe("hero navigation", () => {
+  test("zooms the photo on entry and scrolls the hero out with the page", async ({ page }) => {
     await open(page);
-    const stage = page.getByTestId("scroll-stage");
-    const length = await page.getByTestId("scroll-scene").evaluate((el) => el.clientHeight / window.innerHeight);
-    expect(length, "screens the scene takes").toBeGreaterThanOrEqual(2);
-    const tops: number[] = [];
-    const looks: Buffer[] = [];
-    for (const share of [0.15, 0.5, 0.85]) {
-      await scrollScene(page, share);
-      tops.push((await stage.boundingBox())!.y);
-      looks.push(await stage.screenshot({ animations: "disabled" }));
-    }
-    for (const top of tops) expect(Math.abs(top - tops[0])).toBeLessThan(2);
-    expect(looks[0].equals(looks[1])).toBe(false);
-    expect(looks[1].equals(looks[2])).toBe(false);
+    const zoom = await page.locator(".hero-photo").evaluate(async (photo) => {
+      const animation = photo.getAnimations().find((entry) => entry instanceof CSSAnimation && entry.animationName === "hero-zoom");
+      if (!animation) return null;
+      animation.pause();
+      await animation.ready;
+      animation.currentTime = 0;
+      const before = new DOMMatrixReadOnly(getComputedStyle(photo).transform).a;
+      animation.finish();
+      const after = new DOMMatrixReadOnly(getComputedStyle(photo).transform).a;
+      return { before, after, iterations: animation.effect!.getTiming().iterations };
+    });
+    expect(zoom).toEqual({ before: 1, after: 1.04, iterations: 1 });
+
+    await page.evaluate(() => window.scrollTo(0, 360));
+    const hero = page.getByRole("region", { name: "redpanda", exact: true });
+    expect((await hero.boundingBox())!.y).toBeCloseTo(-360);
+    await expect(page.locator("#inbox")).toBeInViewport();
+  });
+
+  test("exploring the inbox scrolls through intermediate frames and focuses the preview", async ({ page }) => {
+    await open(page);
+    const travel = await page.getByRole("link", { name: "Explore the inbox" }).evaluate(async (link: HTMLAnchorElement) => {
+      const inbox = document.getElementById("inbox")!;
+      const end = window.scrollY + inbox.getBoundingClientRect().top;
+      const started = performance.now();
+      let intermediate = 0;
+      link.click();
+      do {
+        await new Promise(requestAnimationFrame);
+        if (window.scrollY > 10 && window.scrollY < end - 10) intermediate++;
+      } while (document.activeElement !== inbox && performance.now() - started < 2500);
+      return { intermediate, elapsed: performance.now() - started, error: Math.abs(window.scrollY - end) };
+    });
+    expect(travel.intermediate).toBeGreaterThan(5);
+    expect(travel.elapsed).toBeGreaterThan(800);
+    expect(travel.error).toBeLessThan(2);
+    await expect(page).toHaveURL(/#inbox$/);
+    await expect(page.locator("#inbox")).toBeFocused();
   });
 
   test("does not take over the scrolling", async ({ page }) => {
@@ -186,6 +199,17 @@ test.describe("less motion", () => {
       await expect.poll(opacity).toBeGreaterThan(0.95);
     }
     expect(await running()).toBe(0);
+  });
+
+  test("exploring the inbox uses the native fragment jump", async ({ page }) => {
+    await open(page);
+    const distance = await page.getByRole("link", { name: "Explore the inbox" }).evaluate(async (link: HTMLAnchorElement) => {
+      link.click();
+      await new Promise(requestAnimationFrame);
+      return Math.abs(document.getElementById("inbox")!.getBoundingClientRect().top);
+    });
+    expect(distance).toBeLessThan(2);
+    await expect(page).toHaveURL(/#inbox$/);
   });
 });
 
