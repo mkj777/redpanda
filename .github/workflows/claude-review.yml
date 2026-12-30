@@ -3,7 +3,7 @@ name: Claude Review
 # When a review starts is decided here; the review itself, its model and its rules are in mkj777/claude-review.
 on:
   pull_request:
-    types: [opened, ready_for_review, labeled]
+    types: [opened, ready_for_review, labeled, synchronize]
 
 jobs:
   review:
@@ -12,7 +12,7 @@ jobs:
       contents: read
       pull-requests: write
       checks: read
-      statuses: read
+      statuses: write
     with:
       check-docs: bash scripts/check.sh docs
       tests-on: windows-latest
